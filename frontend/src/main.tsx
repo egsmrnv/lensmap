@@ -14,6 +14,7 @@ import {
   type XY,
 } from "./types";
 import { exportResult, updatedResult } from "./exports";
+import { usePreview } from "./usePreview";
 import { PhotoLayer } from "./PhotoLayer";
 import "./style.css";
 
@@ -155,7 +156,14 @@ function originalTransform(frame: Frame) {
   const scale = 1000 / Math.max(frame.width, frame.height);
   const ox = (1000 - frame.width * scale) / 2,
     oy = (1000 - frame.height * scale) / 2;
-  return `matrix(${(e / det) * 1.6 * scale} ${(-d / det) * 1.6 * scale} ${(-b / det) * 1.6 * scale} ${(a / det) * 1.6 * scale} ${((b * f - e * c) / det) * scale + ox} ${((d * c - a * f) / det) * scale + oy})`;
+  return new DOMMatrix([
+    (e / det) * 1.6 * scale,
+    (-d / det) * 1.6 * scale,
+    (-b / det) * 1.6 * scale,
+    (a / det) * 1.6 * scale,
+    ((b * f - e * c) / det) * scale + ox,
+    ((d * c - a * f) / det) * scale + oy,
+  ]);
 }
 
 function sourceLabel(frame: Frame) {
@@ -163,7 +171,7 @@ function sourceLabel(frame: Frame) {
     "circle estimate": "Окружность",
     "ellipse estimate": "Эллипс",
     "marker ratio estimate": "По радиусу меток",
-    manual: "Вручную",
+    manual: "Граница вручную",
   };
   return names[frame.boundary_source ?? ""] ?? "Нет границы";
 }
@@ -219,7 +227,33 @@ function App() {
         counts[e.frame] = (counts[e.frame] ?? 0) + 1;
     return counts;
   }, [objects]);
-  const scoped = useMemo(
+  const [before, setBefore] = useState(false);
+  const applied = result?.settings;
+  const thresholdChanged =
+    !!applied &&
+    (["line_threshold", "line_low_ratio", "point_threshold"] as const).some(
+      (k) => settings[k] !== applied[k],
+    );
+  const geometryChanged =
+    !!applied &&
+    JSON.stringify({
+      ...settings,
+      colors: applied.colors,
+      line_threshold: applied.line_threshold,
+      line_low_ratio: applied.line_low_ratio,
+      point_threshold: applied.point_threshold,
+    }) !== JSON.stringify(applied);
+  const dirty = thresholdChanged || geometryChanged;
+  const previewEnabled =
+    thresholdChanged &&
+    !geometryChanged &&
+    !!frame?.matrix &&
+    ["original", "aligned"].includes(stage) &&
+    !busy;
+  const preview = usePreview(jobId, frameId, settings, previewEnabled);
+  const previewObjects = before ? undefined : preview?.objects;
+  const showingPreview = !!previewObjects;
+  const appliedObjects = useMemo(
     () =>
       perFrame
         ? objects.flatMap((o) => {
@@ -229,7 +263,11 @@ function App() {
         : objects,
     [perFrame, objects, frameId],
   );
+  const scoped = previewObjects ?? appliedObjects;
   const selected = scoped.find((o) => o.id === selection);
+  const pointArea = selected?.evidence.find(
+    (e) => e.frame === frameId,
+  )?.area_px;
   const count = { Line: 0, Point: 0 };
   for (const o of scoped) count[o.category]++;
   const filtered = scoped.filter((o) => visible.has(o.category));
@@ -262,6 +300,16 @@ function App() {
       r.frames.find((f) => f.matrix) ??
       r.frames[0];
     setFrameId(current.id);
+    setBefore(false);
+    if (
+      keepFrame &&
+      (stage === "original" || (stage === "aligned" && current.matrix))
+    ) {
+      setSelection("");
+      setDraft([]);
+      setTool("pan");
+      return;
+    }
     setStage("original");
     setVisible(new Set(categories));
     setQuery("");
@@ -320,6 +368,29 @@ function App() {
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
     setSettings((s) => ({ ...s, [key]: value }));
   }
+  function setThresholds(changes: Partial<Settings>) {
+    setTool("pan");
+    setDraft([]);
+    setSettings((s) => ({ ...s, ...changes }));
+    setBefore(false);
+    setSelection("");
+    setOverlay(true);
+    if (
+      result &&
+      frame?.matrix &&
+      stage !== "original" &&
+      stage !== "aligned"
+    ) {
+      chooseFrame(frame, "aligned");
+    }
+    if (changes.point_threshold !== undefined)
+      setVisible((v) => new Set([...v, "Point" as const]));
+    if (
+      changes.line_threshold !== undefined ||
+      changes.line_low_ratio !== undefined
+    )
+      setVisible((v) => new Set([...v, "Line" as const]));
+  }
   function upload(files: FileList | null) {
     if (!files?.length) return;
     const form = new FormData();
@@ -329,8 +400,11 @@ function App() {
   }
   function chooseFrame(f: Frame, nextStage = perFrame ? stage : "original") {
     setFrameId(f.id);
-    setStage(f.images[nextStage] ? nextStage : "original");
-    if (!f.images[nextStage] || stage !== nextStage) {
+    setBefore(false);
+    const target = f.images[nextStage] ? nextStage : "original";
+    if (f.id === frameId) changeView(target);
+    else setStage(target);
+    if (f.id !== frameId && stage !== target) {
       setZoom(1);
       setPan([500, 500]);
     }
@@ -371,6 +445,28 @@ function App() {
               ? result?.images.usable
               : frame?.images[stage];
   const original = stage === "original" || stage === "boundary";
+  function changeView(next: string) {
+    const toPhoto = ["original", "boundary", "edges"].includes(next);
+    const fromPhoto = original || stage === "edges";
+    if (toPhoto !== fromPhoto) {
+      const matrix = frame && originalTransform(frame);
+      if (matrix && zoom > 1) {
+        const transform = toPhoto ? matrix : matrix.inverse();
+        const center = new DOMPoint(...pan).matrixTransform(transform);
+        setPan([center.x, center.y]);
+        setZoom(
+          Math.max(
+            1,
+            Math.min(16, zoom / Math.hypot(transform.a, transform.b)),
+          ),
+        );
+      } else {
+        setPan([500, 500]);
+        setZoom(1);
+      }
+    }
+    setStage(next);
+  }
   const canOverlay =
     stage === "map" ||
     stage === "combined" ||
@@ -502,14 +598,10 @@ function App() {
       [frame.name]: { ...settings.overrides[frame.name], [key]: value },
     });
   }
-  const dirty =
-    result &&
-    JSON.stringify({ ...settings, colors: result.settings.colors }) !==
-      JSON.stringify(result.settings);
   const qualityLabels: Record<string, string> = {
-    estimated: "Оценка",
-    review: "Проверить",
-    manual: "Вручную",
+    estimated: "Автосовмещение",
+    review: "Уточните метки и край",
+    manual: "Геометрия исправлена",
     excluded: "Исключён",
   };
 
@@ -651,8 +743,12 @@ function App() {
                           : ""
                     }
                   >
-                    {qualityLabels[f.quality]} · {frameCounts[f.id] ?? 0}{" "}
-                    объектов
+                    {qualityLabels[f.quality]}
+                  </small>
+                  <small>
+                    {showingPreview && f.id === frameId
+                      ? "Проба · " + scoped.length
+                      : "Отметок · " + (frameCounts[f.id] ?? 0)}
                   </small>
                 </div>
               </button>
@@ -736,7 +832,7 @@ function App() {
                     ((s === "aligned" || s === "original") && !frame?.images[s])
                   }
                   onClick={() => {
-                    setStage(s);
+                    changeView(s);
                     setDraft([]);
                     setTool("pan");
                   }}
@@ -753,7 +849,7 @@ function App() {
                   : stage
               }
               onChange={(e) => {
-                setStage(e.target.value || "combined");
+                changeView(e.target.value || "combined");
                 setTool("pan");
                 setDraft([]);
               }}
@@ -801,15 +897,16 @@ function App() {
                 ↖ Выбор
               </button>
               <button
-                disabled={!result || !(canDraw || original) || !frame?.matrix}
+                disabled={
+                  previewEnabled ||
+                  !result ||
+                  !(canDraw || original) ||
+                  !frame?.matrix
+                }
                 className={tool === "polyline" ? "active" : ""}
                 onClick={() => {
-                  setStage("aligned");
+                  changeView("aligned");
                   setOverlay(true);
-                  if (original) {
-                    setZoom(1);
-                    setPan([500, 500]);
-                  }
                   setTool("polyline");
                   setManualCategory("Line");
                   setDraft([]);
@@ -818,15 +915,16 @@ function App() {
                 ╱ Линия
               </button>
               <button
-                disabled={!result || !(canDraw || original) || !frame?.matrix}
+                disabled={
+                  previewEnabled ||
+                  !result ||
+                  !(canDraw || original) ||
+                  !frame?.matrix
+                }
                 className={tool === "point" ? "active" : ""}
                 onClick={() => {
-                  setStage("aligned");
+                  changeView("aligned");
                   setOverlay(true);
-                  if (original) {
-                    setZoom(1);
-                    setPan([500, 500]);
-                  }
                   setTool("point");
                   setManualCategory("Point");
                   setDraft([]);
@@ -930,7 +1028,7 @@ function App() {
                   </button>
                 ),
               )}
-              {dirty && (
+              {geometryChanged && (
                 <button
                   className="primary"
                   disabled={busy}
@@ -938,14 +1036,16 @@ function App() {
                     process("/api/runs/" + jobId + "/reanalyze", new FormData())
                   }
                 >
-                  Пересчитать
+                  Пересчитать серию
                 </button>
               )}
               <small>
                 {picking
                   ? "Укажите положение на снимке"
                   : dirty
-                    ? "Разметка до пересчёта"
+                    ? showingPreview
+                      ? "Предпросмотр кадра"
+                      : "Исходная разметка"
                     : "Для исправления выберите инструмент"}
               </small>
             </div>
@@ -1080,7 +1180,9 @@ function App() {
                     <g
                       opacity={opacity / 100}
                       transform={
-                        original && frame ? originalTransform(frame) : undefined
+                        original && frame
+                          ? originalTransform(frame)?.toString()
+                          : undefined
                       }
                     >
                       {filtered.map((o) => (
@@ -1175,15 +1277,29 @@ function App() {
             </span>
             <span className={coverage != null && coverage < 0.65 ? "warn" : ""}>
               {result
-                ? "Доступная область: " + percentage(coverage)
+                ? "Для анализа пригодно " + percentage(coverage) + " стекла"
                 : "Ожидание серии"}
             </span>
-            <span>{edited ? "Правки до экспорта" : ""}</span>
+            <span>
+              {previewEnabled
+                ? showingPreview
+                  ? "Предпросмотр"
+                  : "До изменений"
+                : edited
+                  ? "Правки до экспорта"
+                  : ""}
+            </span>
           </div>
         </section>
         <aside className="right pane">
           <div className="pane-head">
-            <span>{perFrame ? "В КАДРЕ" : "ВО ВСЕЙ СЕРИИ"}</span>
+            <span>
+              {showingPreview
+                ? "ПРЕДПРОСМОТР"
+                : perFrame
+                  ? "ОТМЕТКИ КАДРА"
+                  : "ОТМЕТКИ СЕРИИ"}
+            </span>
             <strong className="total">{scoped.length}</strong>
           </div>
           <div className="category-list">
@@ -1212,10 +1328,7 @@ function App() {
                       })
                     }
                   />
-                  <span>
-                    {labels[c]}
-                    <small>{c}</small>
-                  </span>
+                  <span>{labels[c]}</span>
                 </label>
                 <b>{count[c] ?? 0}</b>
               </div>
@@ -1234,63 +1347,206 @@ function App() {
             />
           </label>
           {result && (
-            <div className="quality-note">
-              Автоматические кандидаты требуют проверки.{" "}
-              {coverage != null && coverage < 0.65
-                ? "Значительная часть поверхности недоступна для анализа."
-                : "Оцените правильность границ и меток."}
+            <div className="explain">
+              {perFrame ? (
+                frame?.matrix ? (
+                  <>
+                    Для анализа пригодно <b>{percentage(coverage)}</b> стекла.
+                    Блики, тени и участки вне снимка исключены.{" "}
+                    <button
+                      onClick={() => {
+                        if (frame)
+                          chooseFrame(
+                            frame,
+                            stage === "usable" ? "original" : "usable",
+                          );
+                      }}
+                    >
+                      {stage === "usable"
+                        ? "Вернуться к фото"
+                        : "Показать маску"}
+                    </button>
+                  </>
+                ) : (
+                  "Кадр исключён. Проверьте метки и границу стекла."
+                )
+              ) : (
+                <>
+                  На {percentage(coverage)} стекла есть хотя бы одно пригодное
+                  наблюдение.
+                </>
+              )}
+              <div>
+                {stage === "usable"
+                  ? "Белое — зона анализа, чёрное — пропуски."
+                  : stage === "aligned"
+                    ? "Один кадр с поворотом и масштабом по меткам."
+                    : perFrame
+                      ? "Список отметок справочный. Проверять каждую не требуется."
+                      : "Здесь объединены наблюдения со всех кадров."}
+              </div>
             </div>
           )}
           <div className="pane-head section-head">
-            <span>ПАРАМЕТРЫ АНАЛИЗА</span>
-            {dirty && <span className="warn">Изменены</span>}
+            <span>ЧУВСТВИТЕЛЬНОСТЬ</span>
+            <button
+              onClick={() =>
+                setThresholds({
+                  line_threshold: defaults.line_threshold,
+                  line_low_ratio: defaults.line_low_ratio,
+                  point_threshold: defaults.point_threshold,
+                })
+              }
+            >
+              По умолчанию
+            </button>
+          </div>
+          <div className="sensitivity-scale">
+            <span>Сильный отклик</span>
+            <span>Включая слабый →</span>
           </div>
           <label className="slider">
             <span>
-              Верхний порог линий <b>{settings.line_threshold.toFixed(1)}</b>
+              Поиск линий <b>от {settings.line_threshold.toFixed(1)}</b>
             </span>
             <input
+              aria-valuetext={"Минимальный отклик " + settings.line_threshold}
+              aria-label="Поиск линий"
               type="range"
               min="1"
               max="18"
               step=".5"
-              value={settings.line_threshold}
-              onChange={(e) => update("line_threshold", +e.target.value)}
+              value={19 - settings.line_threshold}
+              onChange={(e) =>
+                setThresholds({ line_threshold: 19 - Number(e.target.value) })
+              }
             />
+            <small>Хотя бы один участок должен дать такой отклик.</small>
           </label>
           <label className="slider">
             <span>
-              Продолжение линии{" "}
+              Слабые участки линии{" "}
               <b>
+                от{" "}
                 {(settings.line_threshold * settings.line_low_ratio).toFixed(2)}
               </b>
             </span>
             <input
+              aria-label="Слабые участки линии"
               type="range"
-              min="0.5"
-              max="1"
-              step="0.05"
-              value={settings.line_low_ratio}
-              onChange={(e) => update("line_low_ratio", +e.target.value)}
+              min="0"
+              max="50"
+              step="5"
+              value={Math.round((1 - settings.line_low_ratio) * 100)}
+              onChange={(e) =>
+                setThresholds({
+                  line_low_ratio: (100 - Number(e.target.value)) / 100,
+                })
+              }
             />
             <small>
-              Нижний порог · {Math.round(100 * settings.line_low_ratio)}% от
-              верхнего
+              {settings.line_low_ratio === 1
+                ? "Слабые продолжения отключены."
+                : "Соседние участки могут быть на " +
+                  Math.round(100 * (1 - settings.line_low_ratio)) +
+                  "% слабее."}
             </small>
           </label>
           <label className="slider">
             <span>
-              Порог точек <b>{settings.point_threshold.toFixed(1)}</b>
+              Поиск точек <b>от {settings.point_threshold.toFixed(1)}</b>
             </span>
             <input
+              aria-valuetext={"Минимальный отклик " + settings.point_threshold}
+              aria-label="Поиск точек"
               type="range"
               min="1"
               max="18"
               step=".5"
-              value={settings.point_threshold}
-              onChange={(e) => update("point_threshold", +e.target.value)}
+              value={19 - settings.point_threshold}
+              onChange={(e) =>
+                setThresholds({ point_threshold: 19 - Number(e.target.value) })
+              }
             />
+            <small>
+              Отклик зависит от контраста с фоном. Размер измеряется отдельно.
+            </small>
           </label>
+          {dirty && (
+            <div className="preview-note" role="status">
+              {previewEnabled
+                ? (preview?.error ??
+                  (preview?.objects ? (
+                    <>
+                      <div>
+                        Отметки на кадре · {appliedObjects.length} →{" "}
+                        {preview.objects.length}
+                      </div>
+                      <div className="tool-group">
+                        <button
+                          className={before ? "active" : ""}
+                          onClick={() => setBefore(true)}
+                        >
+                          Было
+                        </button>
+                        <button
+                          className={!before ? "active" : ""}
+                          onClick={() => setBefore(false)}
+                        >
+                          Стало
+                        </button>
+                      </div>
+                      <small>
+                        Пробный расчёт без ручных правок. Экспорт пока содержит
+                        прежнюю серию.
+                      </small>
+                    </>
+                  ) : (
+                    "Считаю выбранный кадр…"
+                  )))
+                : geometryChanged
+                  ? "Геометрия или освещение изменены. Нужен пересчёт серии."
+                  : "Для предпросмотра откройте кадр с метками."}
+              <button
+                className="analyze primary"
+                disabled={busy}
+                onClick={() =>
+                  process("/api/runs/" + jobId + "/reanalyze", new FormData())
+                }
+              >
+                Применить ко всей серии
+              </button>
+              <button
+                className="analyze"
+                onClick={() => {
+                  if (applied)
+                    setSettings({ ...applied, colors: settings.colors });
+                  setBefore(false);
+                  setSelection("");
+                }}
+              >
+                Отменить настройки
+              </button>
+            </div>
+          )}
+          <details>
+            <summary>Как считаются линии и точки</summary>
+            <p>
+              Числа показывают силу локального отклика. Чем ниже минимум, тем
+              больше слабых деталей и шума проходит отбор. Результат может
+              разбиться на фрагменты или слиться.
+            </p>
+            <p>
+              На выровненном изображении 1600 × 1600 измеряется площадь
+              связанных пикселей. Для точек это 2–100 пикселей, для широких
+              пятен 35–500 при пороге ×1,35. Вытянутые пятна и точки рядом с
+              линиями отбрасываются.
+            </p>
+            <p>
+              Выберите точку на снимке, чтобы узнать её площадь. Число отметок
+              не равно числу повреждений.
+            </p>
+          </details>
           <details>
             <summary>Метки, границы и блики</summary>
             <p className="muted small">
@@ -1345,17 +1601,8 @@ function App() {
               </label>
             ))}
           </details>
-          <button
-            className="analyze primary"
-            disabled={!jobId || busy}
-            onClick={() =>
-              process("/api/runs/" + jobId + "/reanalyze", new FormData())
-            }
-          >
-            ↻ Пересчитать анализ
-          </button>
           <div className="pane-head section-head">
-            <span>ПРОВЕРКА ОБЪЕКТОВ</span>
+            <span>СПИСОК ОТМЕТОК</span>
             <span>{list.length}</span>
           </div>
           {selected ? (
@@ -1372,7 +1619,13 @@ function App() {
                     : percentage(selected.confidence)}
                 </b>
               </div>
-              <p className="muted small">Подтверждающие кадры</p>
+              {perFrame && pointArea != null && (
+                <div className="detail-value">
+                  <span>Площадь на кадре</span>
+                  <b>{pointArea} пикс.²</b>
+                </div>
+              )}
+              <p className="muted small">Наблюдения по кадрам</p>
               {selected.evidence.map((e) => (
                 <button
                   className="evidence"
@@ -1388,6 +1641,7 @@ function App() {
                 </button>
               ))}
               <button
+                disabled={previewEnabled}
                 className="danger delete"
                 onClick={() => {
                   setObjects((prev) =>

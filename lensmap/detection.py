@@ -25,7 +25,7 @@ def normalize(rgb, coverage, settings):
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     bright = (saturation | chromatic_glint).astype(np.uint8)
     core = cv2.morphologyEx(bright, cv2.MORPH_OPEN, kernel)
-    glare = cv2.dilate(core, kernel) > 0
+    glare = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
     local_background = cv2.GaussianBlur(gray, (0, 0), 3)
     glare |= local_background > settings.glare_threshold * .68
     peak = cv2.GaussianBlur(gray, (0, 0), .65) - local_background
@@ -149,6 +149,43 @@ def line_components(response, high, ratio):
     return seeded[labels].astype(np.uint8), labels, stats, np.flatnonzero(seeded)
 
 
+def join_tracks(paths, mask):
+    """Continue across short skeleton junctions only on observed ridge pixels."""
+    if len(paths) < 2:
+        return paths
+    ends = np.array([p[i] for p in paths for i in (0, -1)])
+    tangents = ends - np.array([p[i] for p in paths for i in (8, -9)])
+    tangents /= np.maximum(np.linalg.norm(tangents, axis=1, keepdims=True), 1)
+    links = {}
+    pairs = sorted(cKDTree(ends).query_pairs(3.1),
+                   key=lambda pair: (np.dot(tangents[pair[0]], tangents[pair[1]]), pair))
+    for a, b in pairs:
+        if a // 2 == b // 2 or a in links or b in links:
+            continue
+        delta = ends[b] - ends[a]
+        if np.dot(tangents[a], tangents[b]) > -.91:
+            continue
+        if np.dot(delta, tangents[a]) < -.5 or np.dot(delta, tangents[b]) > .5:
+            continue
+        x, y = np.rint(np.linspace(ends[a], ends[b], 5)).astype(int).T
+        if np.all(mask[y, x]):
+            links[a], links[b] = b, a
+    joined, visited = [], set()
+    for start in sorted(range(len(ends)), key=lambda end: end in links):
+        if start // 2 in visited:
+            continue
+        parts = []
+        while start // 2 not in visited:
+            visited.add(start // 2)
+            path = paths[start // 2]
+            parts.append(path[::-1] if start % 2 else path)
+            if start ^ 1 not in links:
+                break
+            start = links[start ^ 1]
+        joined.append(np.concatenate(parts))
+    return joined
+
+
 def detect(rgb, coverage, settings: Settings, frame, quality):
     luminance, background, denominator, usable, glare, peak = normalize(rgb, coverage, settings)
     (line, point, broad), detail = response_maps(luminance, denominator, usable)
@@ -167,6 +204,7 @@ def detect(rgb, coverage, settings: Settings, frame, quality):
         mask, labels, stats, components = line_components(
             response, settings.line_threshold, settings.line_low_ratio)
         line_binary |= mask
+        tracks = []
         for i in components:
             x, y, w, h, area = stats[i]
             if area < 9 or max(w, h) < 8 or area > 15000:
@@ -184,11 +222,13 @@ def detect(rgb, coverage, settings: Settings, frame, quality):
                 width = area / max(length, 1)
                 if width > 10:
                     continue
-                indices = path.astype(int)
-                score = float(np.percentile(line[indices[:, 1], indices[:, 0]], 75))
-                simplified = cv2.approxPolyDP(path, .65, False).reshape(-1, 2)
-                objects.append(candidate("Line", simplified, "polyline", score, settings.line_threshold, frame, quality))
-                cv2.polylines(used, [indices], False, 255, 5)
+                tracks.append(path)
+        for path in join_tracks(tracks, mask):
+            indices = path.astype(int)
+            score = float(np.percentile(line[indices[:, 1], indices[:, 0]], 75))
+            simplified = cv2.approxPolyDP(path, .65, False).reshape(-1, 2)
+            objects.append(candidate("Line", simplified, "polyline", score, settings.line_threshold, frame, quality))
+            cv2.polylines(used, [indices], False, 255, 5)
     # High-contrast pinpoints can inflate their own local noise estimate.
     # Add an absolute, compact bright-spot response independent of that estimate.
     point = np.maximum(point, np.where(usable, peak / 8, 0))
@@ -209,6 +249,7 @@ def detect(rgb, coverage, settings: Settings, frame, quality):
             radius = max(1.3, np.sqrt(area / np.pi))
             category = kind
             objects.append(candidate(category, [(cx, cy)], "point", score, threshold, frame, quality, radius))
+            objects[-1]["evidence"][0]["area_px"] = int(area)
             cv2.circle(used, (round(cx), round(cy)), round(radius + 3), 255, -1)
     diagnostics = {
         "normalized": np.clip(128 + (luminance - background) * 3, 0, 255).astype(np.uint8),

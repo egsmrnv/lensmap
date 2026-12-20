@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from lensmap.detection import line_components
+from lensmap.detection import join_tracks, line_components
 from lensmap.geometry import estimate, marker_candidates
 from lensmap.settings import Settings
 
@@ -24,6 +24,18 @@ class HysteresisTests(unittest.TestCase):
         for ratio in (0, .49, 1.1):
             with self.assertRaises(ValueError):
                 Settings(line_low_ratio=ratio)
+
+
+class ContinuityTests(unittest.TestCase):
+    def test_join_requires_support_and_consistent_direction(self):
+        mask = np.ones((32, 32), dtype=bool)
+        left = np.array([[x, 10] for x in range(13)], np.float32)
+        right = np.array([[x, 10] for x in range(15, 30)], np.float32)
+        branch = np.array([[12, y] for y in range(10, 29)], np.float32)
+        self.assertEqual(len(join_tracks([left, branch], mask)), 2)
+        self.assertEqual(len(join_tracks([left, right[::-1]], mask)), 1)
+        mask[10, 14] = False
+        self.assertEqual(len(join_tracks([left, right], mask)), 2)
 
 
 class MarkerTests(unittest.TestCase):

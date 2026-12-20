@@ -8,6 +8,7 @@ export type Geometry = {
 };
 export type Evidence = {
   frame: string;
+  area_px?: number;
   geometry: Geometry;
   score: number | null;
 };
@@ -102,10 +103,10 @@ export const stages: Record<string, string> = {
   original: "Кадр",
   boundary: "Граница и метки",
   edges: "Границы",
-  aligned: "Совмещённый",
+  aligned: "Выровненный",
   normalized: "Нормализация",
   glare: "Маска бликов",
-  usable: "Доступная область",
+  usable: "Зона анализа кадра",
   lines: "Отклик линий",
   points: "Отклик точек",
   broad: "Широкие особенности",
@@ -113,7 +114,7 @@ export const stages: Record<string, string> = {
   candidates: "Кандидаты кадра",
   combined: "Сводный",
   coverage: "Покрытие кадров",
-  usable_coverage: "Доступное покрытие",
+  usable_coverage: "Зона анализа серии",
   map: "Карта",
   reference: "Эталонная карта",
 };

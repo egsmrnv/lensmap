@@ -7,10 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
 
+import cv2
+
 from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .detection import detect, merge
 from .pipeline import EXTENSIONS, inspect
 from .settings import Settings
 
@@ -120,6 +123,26 @@ def upload(files: list[UploadFile], settings: str = Form("{}")):
                 shutil.copyfileobj(file.file, target)
             paths.append(path)
         return create_job(paths, parsed, paths[0].stem if len(paths) == 1 else f"{paths[0].stem} · {len(paths)} фото")
+
+
+@app.post("/api/runs/{job_id}/preview")
+def preview(job_id: str, frame_id: str = Form(...), settings: str = Form(...)):
+    """Re-evaluate thresholds on one registered frame without replacing the run."""
+    directory = run_path(job_id) / "artifacts"
+    result = json.loads((directory / "analysis.json").read_text(encoding="utf-8"))
+    frame = next((f for f in result["frames"] if f["id"] == frame_id), None)
+    if not frame or not frame.get("matrix"):
+        raise HTTPException(422, "Для предпросмотра нужен совмещённый кадр")
+    parsed = parse_settings(settings)
+    allowed = {"line_threshold", "line_low_ratio", "point_threshold", "colors"}
+    if any(value != result["settings"][key] for key, value in parsed.to_dict().items() if key not in allowed):
+        raise HTTPException(422, "Для новой геометрии или освещения пересчитайте серию")
+    images = frame["images"]
+    rgb = cv2.cvtColor(cv2.imread(str(directory / images["aligned"])), cv2.COLOR_BGR2RGB)
+    # Thresholds do not change the usable mask. Reuse it to exclude uncovered edges.
+    coverage = cv2.imread(str(directory / images["usable"]), cv2.IMREAD_GRAYSCALE) > 0
+    candidates, _, _ = detect(rgb, coverage, parsed, frame_id, frame["quality"])
+    return {"objects": merge(candidates)}
 
 
 @app.post("/api/runs/{job_id}/reanalyze")

@@ -1066,3 +1066,42 @@ small {
 .adjust input[type="range"] {
   margin: 0;
 }
+.explain,
+.preview-note,
+.right details p {
+  color: #bdc9d2;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.explain,
+.preview-note {
+  background: #1b232a;
+  padding: 10px;
+  margin-top: 10px;
+  border-radius: 5px;
+}
+.explain div,
+.preview-note .tool-group {
+  margin-top: 6px;
+}
+.explain button,
+.section-head button {
+  font-size: 11px;
+  padding: 4px 7px;
+}
+.sensitivity-scale {
+  display: flex;
+  justify-content: space-between;
+  color: #96bac3;
+  font-size: 11px;
+}
+.preview-note {
+  border-left: 2px solid var(--accent);
+}
+.preview-note .analyze {
+  margin-top: 7px;
+}
+.preview-note small {
+  display: block;
+  margin-top: 5px;
+}
