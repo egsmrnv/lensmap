@@ -79,7 +79,8 @@ def inspect(paths, directory, settings=None, progress=None):
         coverage = cv2.warpAffine(np.ones(rgb.shape[:2], np.uint8), matrix, (SIZE, SIZE), flags=cv2.INTER_NEAREST) > 0
         aligned[~DISC] = 0
         save("aligned", aligned)
-        candidates, diagnostics, usable = detect(aligned, coverage, settings, frame_id, info["quality"])
+        candidates, diagnostics, usable = detect(aligned, coverage, settings, frame_id, info["quality"],
+                                                   source=rgb, matrix=matrix)
         for name, value in diagnostics.items():
             save(name, value)
         overlay = aligned.copy()
@@ -99,6 +100,14 @@ def inspect(paths, directory, settings=None, progress=None):
         usable_count += usable
         # Pixelwise maximum of usable observations, retaining the RGB of the brightest observation.
         intensity = cv2.cvtColor(aligned, cv2.COLOR_RGB2HSV)[..., 2]
+        # Exposure statistics refer to the whole covered disc, including glare.
+        values = intensity[coverage & DISC]
+        if values.size:
+            frame["exposure"] = {
+                "black_fraction": round(float(np.mean(values == 0)), 5),
+                "near_clip_fraction": round(float(np.mean(values >= 250)), 5),
+                "glare_fraction": round(float(np.mean(diagnostics["glare"][coverage & DISC] != 0)), 5),
+            }
         brighter = usable & (intensity > brightest)
         brightest[brighter] = intensity[brighter]
         combined_max[brighter] = aligned[brighter]

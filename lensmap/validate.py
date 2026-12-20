@@ -18,6 +18,7 @@ from .settings import CATEGORIES, Settings
 PROFILES = {
     "single": (5, 6),
     "baseline": (5, 6),
+    "unfiltered": (5, 6),
     "strong-lines": (10, 6),
     "sensitive-points": (5, 4),
     "strong-lines-sensitive-points": (10, 4),
@@ -98,6 +99,12 @@ def summarize(folder, paths, result, comparison, profile):
     return {
         "series": folder.name,
         "profile": profile,
+        "filter_point_noise": result["settings"]["filter_point_noise"],
+        "exposure_medians": {
+            key: round(float(np.median([f["exposure"][key] for f in result["frames"] if "exposure" in f])), 5)
+            for key in ("black_fraction", "near_clip_fraction", "glare_fraction")
+            if any("exposure" in f for f in result["frames"])
+        },
         "photographs": len(paths),
         "line_threshold": result["settings"]["line_threshold"],
         "point_threshold": result["settings"]["point_threshold"],
@@ -123,14 +130,14 @@ def write_summary(directory, rows):
         "",
         "Координатная близость к независимым картам. Метрики условны из-за приблизительного совмещения и неполноты эталонов. Допуск 10 единиц viewBox и 30° по направлению. Для пустой карты доли не определены.",
         "",
-        "| Серия | Пороги Л/Т | Эталон | Линии | Point | Длина эталона рядом с линиями | Длина линий рядом с эталоном | Эталон рядом с маской линий (5) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Серия | Профиль | Пороги Л/Т | Эталон | Линии | Point | Длина эталона рядом с линиями | Длина линий рядом с эталоном | Эталон рядом с маской линий (5) |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in rows:
         counts = row["candidate_counts"]
         metric = row["all_line_comparison"]["10"]
         report.append(
-            f"| {row['series']} | {row['line_low_threshold']:g}–{row['line_threshold']}/{row['point_threshold']} | {row['reference_lines']} | "
+            f"| {row['series']} | {row['profile']} | {row['line_low_threshold']:g}–{row['line_threshold']}/{row['point_threshold']} | {row['reference_lines']} | "
             f"{counts['Line']} | {counts['Point']} | "
             f"{percent(metric['reference_length_fraction_near_candidates'])} | "
             f"{percent(metric['candidate_length_fraction_near_reference'])} | "
@@ -160,7 +167,9 @@ def main():
     completed = {folder.name: [] for folder in folders}
     for profile in dict.fromkeys(args.profiles):
         line_threshold, point_threshold = PROFILES[profile]
-        settings = Settings(line_low_ratio=1 if profile == "single" else .8, line_threshold=line_threshold, point_threshold=point_threshold)
+        settings = Settings(line_low_ratio=1 if profile == "single" else .8,
+                            filter_point_noise=profile != "unfiltered",
+                            line_threshold=line_threshold, point_threshold=point_threshold)
         for folder in folders:
             paths = sorted(p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.stem != "scratch-map")
             destination = args.output / folder.name if args.profiles == ["baseline"] else args.output / profile / folder.name

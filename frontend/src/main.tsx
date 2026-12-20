@@ -231,9 +231,14 @@ function App() {
   const applied = result?.settings;
   const thresholdChanged =
     !!applied &&
-    (["line_threshold", "line_low_ratio", "point_threshold"] as const).some(
-      (k) => settings[k] !== applied[k],
-    );
+    (
+      [
+        "line_threshold",
+        "line_low_ratio",
+        "point_threshold",
+        "filter_point_noise",
+      ] as const
+    ).some((k) => settings[k] !== applied[k]);
   const geometryChanged =
     !!applied &&
     JSON.stringify({
@@ -242,6 +247,7 @@ function App() {
       line_threshold: applied.line_threshold,
       line_low_ratio: applied.line_low_ratio,
       point_threshold: applied.point_threshold,
+      filter_point_noise: applied.filter_point_noise,
     }) !== JSON.stringify(applied);
   const dirty = thresholdChanged || geometryChanged;
   const previewEnabled =
@@ -265,9 +271,9 @@ function App() {
   );
   const scoped = previewObjects ?? appliedObjects;
   const selected = scoped.find((o) => o.id === selection);
-  const pointArea = selected?.evidence.find(
-    (e) => e.frame === frameId,
-  )?.area_px;
+  const observation = selected?.evidence.find((e) => e.frame === frameId);
+  const pointArea = observation?.area_px;
+  const support = observation?.native_support;
   const count = { Line: 0, Point: 0 };
   for (const o of scoped) count[o.category]++;
   const filtered = scoped.filter((o) => visible.has(o.category));
@@ -383,7 +389,10 @@ function App() {
     ) {
       chooseFrame(frame, "aligned");
     }
-    if (changes.point_threshold !== undefined)
+    if (
+      changes.point_threshold !== undefined ||
+      changes.filter_point_noise !== undefined
+    )
       setVisible((v) => new Set([...v, "Point" as const]));
     if (
       changes.line_threshold !== undefined ||
@@ -1277,7 +1286,7 @@ function App() {
             </span>
             <span className={coverage != null && coverage < 0.65 ? "warn" : ""}>
               {result
-                ? "Для анализа пригодно " + percentage(coverage) + " стекла"
+                ? "Зона анализа · " + percentage(coverage) + " стекла"
                 : "Ожидание серии"}
             </span>
             <span>
@@ -1351,8 +1360,10 @@ function App() {
               {perFrame ? (
                 frame?.matrix ? (
                   <>
-                    Для анализа пригодно <b>{percentage(coverage)}</b> стекла.
-                    Блики, тени и участки вне снимка исключены.{" "}
+                    Зона анализа · <b>{percentage(coverage)}</b> стекла.{" "}
+                    {applied?.min_signal
+                      ? "Включено отсечение теней."
+                      : "Чёрный фон включён."}{" "}
                     <button
                       onClick={() => {
                         if (frame)
@@ -1372,8 +1383,8 @@ function App() {
                 )
               ) : (
                 <>
-                  На {percentage(coverage)} стекла есть хотя бы одно пригодное
-                  наблюдение.
+                  В зону анализа хотя бы одного кадра вошло{" "}
+                  {percentage(coverage)} стекла.
                 </>
               )}
               <div>
@@ -1387,6 +1398,32 @@ function App() {
               </div>
             </div>
           )}
+          {perFrame && frame?.exposure && (
+            <details className="exposure-info">
+              <summary>Экспозиция кадра</summary>
+              <div className="detail-value">
+                Чёрные пиксели{" "}
+                <b>{(100 * frame.exposure.black_fraction).toFixed(1)}%</b>
+              </div>
+              <div className="detail-value">
+                Света у предела{" "}
+                <b>{(100 * frame.exposure.near_clip_fraction).toFixed(2)}%</b>
+              </div>
+              <div className="detail-value">
+                Маска бликов{" "}
+                <b>{(100 * frame.exposure.glare_fraction).toFixed(1)}%</b>
+              </div>
+              <p>
+                В пределах стекла на выровненном снимке до коррекции просмотра.
+                Чёрное — все каналы 0. Света — хотя бы один канал от 250 из 255.
+                Блики могут перекрываться со светами.
+              </p>
+              <p>
+                Чёрный фон допустим. Увеличьте слабую линию и убедитесь, что она
+                видна рядом с бликом.
+              </p>
+            </details>
+          )}
           <div className="pane-head section-head">
             <span>ЧУВСТВИТЕЛЬНОСТЬ</span>
             <button
@@ -1395,6 +1432,7 @@ function App() {
                   line_threshold: defaults.line_threshold,
                   line_low_ratio: defaults.line_low_ratio,
                   point_threshold: defaults.point_threshold,
+                  filter_point_noise: defaults.filter_point_noise,
                 })
               }
             >
@@ -1472,6 +1510,20 @@ function App() {
               Отклик зависит от контраста с фоном. Размер измеряется отдельно.
             </small>
           </label>
+          <label className="check noise-filter">
+            <input
+              type="checkbox"
+              checked={settings.filter_point_noise}
+              onChange={(e) =>
+                setThresholds({ filter_point_noise: e.target.checked })
+              }
+            />
+            Подавлять шум в точках
+          </label>
+          <p className="muted small">
+            Проверяем соседние пиксели исходника и разброс яркости вокруг точки.
+            Отключите для сравнения.
+          </p>
           {dirty && (
             <div className="preview-note" role="status">
               {previewEnabled
@@ -1582,13 +1634,17 @@ function App() {
                 ["marker_hue_tolerance", "Допуск оттенка", 5, 70, 1],
                 ["radius_ratio", "Радиус стекла / меток", 0.35, 0.98, 0.01],
                 ["glare_threshold", "Порог бликов", 100, 255, 1],
-                ["min_signal", "Минимальное освещение", 0, 40, 1],
+                ["min_signal", "Отсечение теней", 0, 40, 1],
               ] as const
             ).map(([key, label, min, max, step]) => (
               <label className="slider" key={key}>
                 <span>
                   {label}
-                  <b>{settings[key]}</b>
+                  <b>
+                    {key === "min_signal" && !settings[key]
+                      ? "Выкл."
+                      : settings[key]}
+                  </b>
                 </span>
                 <input
                   type="range"
@@ -1600,6 +1656,10 @@ function App() {
                 />
               </label>
             ))}
+            <p>
+              При боковом свете оставьте отсечение теней выключенным. Даже
+              слабые точки и линии на чёрном фоне попадут в область поиска.
+            </p>
           </details>
           <div className="pane-head section-head">
             <span>СПИСОК ОТМЕТОК</span>
@@ -1623,6 +1683,25 @@ function App() {
                 <div className="detail-value">
                   <span>Площадь на кадре</span>
                   <b>{pointArea} пикс.²</b>
+                </div>
+              )}
+              {perFrame && support && (
+                <div className="exposure-info">
+                  <div className="detail-value">
+                    Отклонение от фона <b>{support.contrast}</b>
+                  </div>
+                  <div className="detail-value">
+                    <span>Соседний пиксель</span> <b>{support.neighbor}</b>
+                  </div>
+                  <div className="detail-value">
+                    Разброс фона <b>{support.noise}</b>
+                  </div>
+                  <p className="small muted">
+                    {support.supported
+                      ? "Прошла фильтр шума"
+                      : "Не прошла фильтр шума"}{" "}
+                    · уровни яркости исходника
+                  </p>
                 </div>
               )}
               <p className="muted small">Наблюдения по кадрам</p>

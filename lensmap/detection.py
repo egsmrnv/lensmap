@@ -15,7 +15,6 @@ DISC = (XX - CENTER) ** 2 + (YY - CENTER) ** 2 <= (RADIUS - 5) ** 2
 def normalize(rgb, coverage, settings):
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
     luminance = np.sqrt(gray / 255) * 255
-    smooth = cv2.GaussianBlur(gray, (0, 0), 8)
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     saturation = hsv[..., 2] >= settings.glare_threshold
     # Also exclude broad, bright reflections surrounding clipped highlights.
@@ -29,7 +28,11 @@ def normalize(rgb, coverage, settings):
     local_background = cv2.GaussianBlur(gray, (0, 0), 3)
     glare |= local_background > settings.glare_threshold * .68
     peak = cv2.GaussianBlur(gray, (0, 0), .65) - local_background
-    usable = DISC & coverage & ~glare & (smooth >= settings.min_signal)
+    usable = DISC & coverage & ~glare
+    # In dark-field photography a black background is expected. Only apply
+    # the legacy mean-brightness cutoff if the operator explicitly requests it.
+    if settings.min_signal > 0:
+        usable &= cv2.GaussianBlur(gray, (0, 0), 8) >= settings.min_signal
     background = cv2.GaussianBlur(luminance, (0, 0), 14)
     fine = luminance - cv2.GaussianBlur(luminance, (0, 0), 1.2)
     noise = cv2.GaussianBlur(np.abs(fine), (0, 0), 8)
@@ -186,7 +189,41 @@ def join_tracks(paths, mask):
     return joined
 
 
-def detect(rgb, coverage, settings: Settings, frame, quality):
+def point_support(gray, x, y, radius):
+    """Check spatial support in native pixels, before registration interpolation."""
+    x, y = round(x), round(y)
+    inner = max(2, int(np.ceil(radius)) + 1)
+    outer = inner + 3
+    h, w = gray.shape
+    if not (1 <= x < w-1 and 1 <= y < h-1):
+        return None
+    y0, x0 = max(0, y-outer), max(0, x-outer)
+    patch = gray[y0:y+outer+1, x0:x+outer+1]
+    dy, dx = np.ogrid[y0-y:y0-y+patch.shape[0], x0-x:x0-x+patch.shape[1]]
+    ring = patch[np.maximum(abs(dy), abs(dx)) > inner]
+    if not ring.size:
+        return None
+    level = float(np.median(ring))
+    sigma = 1.4826 * float(np.median(np.abs(ring - level)))
+    center = gray[y-1:y+2, x-1:x+2].astype(float) - level
+    iy, ix = np.unravel_index(np.abs(center).argmax(), center.shape)
+    peak = float(center[iy, ix])
+    # Require a second adjacent pixel on the same side of the background.
+    adjacent = center[max(0, iy-1):iy+2, max(0, ix-1):ix+2] * np.sign(peak)
+    second = float(np.sort(adjacent.ravel())[-2])
+    return {
+        "contrast": round(peak, 2), "noise": round(sigma, 2),
+        "neighbor": round(second, 2),
+        "supported": abs(peak) >= max(5, 4*sigma) and second >= max(3, 2*sigma, .18*abs(peak)),
+    }
+
+
+def detect(rgb, coverage, settings: Settings, frame, quality, *, source=None, matrix=None):
+    if (source is None) != (matrix is None):
+        raise ValueError("Provide both source and matrix for native point checks")
+    gray = cv2.cvtColor(rgb if source is None else source, cv2.COLOR_RGB2GRAY)
+    inverse = cv2.invertAffineTransform(np.asarray(matrix, dtype=float)) if matrix is not None else np.eye(2, 3)
+    pixel_scale = np.sqrt(abs(np.linalg.det(inverse[:, :2])))
     luminance, background, denominator, usable, glare, peak = normalize(rgb, coverage, settings)
     (line, point, broad), detail = response_maps(luminance, denominator, usable)
     objects = []
@@ -247,9 +284,13 @@ def detect(rgb, coverage, settings: Settings, frame, quality):
             score = float(response[y:y+h, x:x+w][component].max())
             cx, cy = centers[i]
             radius = max(1.3, np.sqrt(area / np.pi))
-            category = kind
-            objects.append(candidate(category, [(cx, cy)], "point", score, threshold, frame, quality, radius))
-            objects[-1]["evidence"][0]["area_px"] = int(area)
+            sx, sy = inverse @ [cx, cy, 1]
+            support = point_support(gray, sx, sy, radius * pixel_scale)
+            if settings.filter_point_noise and (not support or not support["supported"]):
+                continue
+            obj = candidate(kind, [(cx, cy)], "point", score, threshold, frame, quality, radius)
+            obj["evidence"][0].update(area_px=int(area), native_support=support)
+            objects.append(obj)
             cv2.circle(used, (round(cx), round(cy)), round(radius + 3), 255, -1)
     diagnostics = {
         "normalized": np.clip(128 + (luminance - background) * 3, 0, 255).astype(np.uint8),

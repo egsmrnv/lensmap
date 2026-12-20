@@ -9,6 +9,12 @@ export type Geometry = {
 export type Evidence = {
   frame: string;
   area_px?: number;
+  native_support?: {
+    contrast: number;
+    noise: number;
+    neighbor: number;
+    supported: boolean;
+  } | null;
   geometry: Geometry;
   score: number | null;
 };
@@ -42,6 +48,7 @@ export type Settings = {
   radius_ratio: number;
   glare_threshold: number;
   min_signal: number;
+  filter_point_noise: boolean;
   colors: Record<Category, string>;
   overrides: Record<string, Override>;
 };
@@ -56,7 +63,8 @@ export const defaults: Settings = {
   marker_hue_tolerance: 30,
   radius_ratio: 0.72,
   glare_threshold: 205,
-  min_signal: 2,
+  min_signal: 0,
+  filter_point_noise: true,
   overrides: {},
   colors: {
     Line: "#ffb545",
@@ -81,6 +89,11 @@ export type Frame = {
   marker_disagreement?: number | null;
   candidate_count: number;
   usable_fraction?: number;
+  exposure?: {
+    black_fraction: number;
+    near_clip_fraction: number;
+    glare_fraction: number;
+  };
   boundary_source?: string;
   perspective?: string;
 };

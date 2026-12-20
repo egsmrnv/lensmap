@@ -19,11 +19,14 @@ class Settings:
     marker_hue_tolerance: float = 30
     radius_ratio: float = 0.72
     glare_threshold: int = 205
-    min_signal: float = 2.0
+    min_signal: float = 0.0
+    filter_point_noise: bool = True
     colors: dict = field(default_factory=lambda: COLORS.copy())
     overrides: dict = field(default_factory=dict)
 
     def __post_init__(self):
+        if not isinstance(self.filter_point_noise, bool):
+            raise ValueError("filter_point_noise must be boolean")
         if not 0.5 <= self.line_low_ratio <= 1:
             raise ValueError("line_low_ratio must be between 0.5 and 1")
         for name in ("line_threshold", "point_threshold"):

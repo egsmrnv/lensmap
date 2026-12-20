@@ -134,14 +134,16 @@ def preview(job_id: str, frame_id: str = Form(...), settings: str = Form(...)):
     if not frame or not frame.get("matrix"):
         raise HTTPException(422, "Для предпросмотра нужен совмещённый кадр")
     parsed = parse_settings(settings)
-    allowed = {"line_threshold", "line_low_ratio", "point_threshold", "colors"}
+    allowed = {"line_threshold", "line_low_ratio", "point_threshold", "filter_point_noise", "colors"}
     if any(value != result["settings"][key] for key, value in parsed.to_dict().items() if key not in allowed):
         raise HTTPException(422, "Для новой геометрии или освещения пересчитайте серию")
     images = frame["images"]
     rgb = cv2.cvtColor(cv2.imread(str(directory / images["aligned"])), cv2.COLOR_BGR2RGB)
     # Thresholds do not change the usable mask. Reuse it to exclude uncovered edges.
     coverage = cv2.imread(str(directory / images["usable"]), cv2.IMREAD_GRAYSCALE) > 0
-    candidates, _, _ = detect(rgb, coverage, parsed, frame_id, frame["quality"])
+    source = cv2.cvtColor(cv2.imread(str(directory / images["original"])), cv2.COLOR_BGR2RGB)
+    candidates, _, _ = detect(rgb, coverage, parsed, frame_id, frame["quality"],
+                              source=source, matrix=frame["matrix"])
     return {"objects": merge(candidates)}
 
 
