@@ -1,10 +1,4 @@
-export const categories = [
-  "Scratch",
-  "Micro-scratch",
-  "Point",
-  "Contamination",
-  "Uncertain",
-] as const;
+export const categories = ["Line", "Point"] as const;
 export type Category = (typeof categories)[number];
 export type XY = [number, number];
 export type Geometry = {
@@ -31,9 +25,12 @@ export type Override = {
   cy?: number;
   radius?: number;
   rotation?: number;
+  marker1?: XY;
+  marker2?: XY;
   excluded?: boolean;
 };
 export type Settings = {
+  line_low_ratio: number;
   line_threshold: number;
   point_threshold: number;
   orange_color: string;
@@ -48,6 +45,7 @@ export type Settings = {
   overrides: Record<string, Override>;
 };
 export const defaults: Settings = {
+  line_low_ratio: 0.8,
   line_threshold: 5,
   point_threshold: 6,
   orange_color: "#e84032",
@@ -60,11 +58,8 @@ export const defaults: Settings = {
   min_signal: 2,
   overrides: {},
   colors: {
-    Scratch: "#ef4444",
-    "Micro-scratch": "#f59e0b",
+    Line: "#ffb545",
     Point: "#22d3ee",
-    Contamination: "#a855f7",
-    Uncertain: "#9ca3af",
   },
 };
 export type Frame = {
@@ -80,6 +75,7 @@ export type Frame = {
   width?: number;
   height?: number;
   matrix?: number[][] | null;
+  ellipse?: { axes: XY; angle: number } | null;
   markers?: (XY | null)[];
   marker_disagreement?: number | null;
   candidate_count: number;
@@ -99,14 +95,11 @@ export type Result = {
   warnings: string[];
 };
 export const labels: Record<Category, string> = {
-  Scratch: "Царапины",
-  "Micro-scratch": "Микроцарапины",
+  Line: "Линии",
   Point: "Точки",
-  Contamination: "Загрязнения",
-  Uncertain: "Неоднозначные",
 };
 export const stages: Record<string, string> = {
-  original: "Оригинал",
+  original: "Кадр",
   boundary: "Граница и метки",
   edges: "Границы",
   aligned: "Совмещённый",
@@ -116,9 +109,9 @@ export const stages: Record<string, string> = {
   lines: "Отклик линий",
   points: "Отклик точек",
   broad: "Широкие особенности",
-  line_candidates: "Порог линий",
+  line_candidates: "Связные линии",
   candidates: "Кандидаты кадра",
-  combined: "Объединённый",
+  combined: "Сводный",
   coverage: "Покрытие кадров",
   usable_coverage: "Доступное покрытие",
   map: "Карта",

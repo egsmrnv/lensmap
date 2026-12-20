@@ -18,7 +18,7 @@ from .settings import SIZE
 
 TOLERANCES = (5, 10, 20)
 DIRECTION_COSINE = float(np.cos(np.deg2rad(30)))
-CLASSIFIED_LINES = {"Scratch", "Micro-scratch"}
+
 SVG_NS = "http://www.w3.org/2000/svg"
 TOKEN = re.compile(r"[A-Za-z]|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 
@@ -176,8 +176,7 @@ def write_comparison(path, reference, candidates):
     ET.SubElement(root, "rect", width="1000", height="1000", fill="#131820")
     ET.SubElement(root, "circle", cx="500", cy="500", r="480", fill="none", stroke="#64748b", **{"stroke-width": "1"})
     groups = (
-        ("uncertain", [line for line in candidates if line.category == "Uncertain"], "#64748b", "1", ".65"),
-        ("classified", [line for line in candidates if line.category in CLASSIFIED_LINES], "#f59e0b", "1.8", ".9"),
+        ("lines", candidates, "#f59e0b", "1.8", ".9"),
         ("reference", reference, "#2dd4bf", "2.2", "1"),
     )
     for name, lines, color, width, opacity in groups:
@@ -187,7 +186,7 @@ def write_comparison(path, reference, candidates):
             vertices = " ".join(f"{x:.3f},{y:.3f}" for x, y in line.vertices)
             ET.SubElement(group, "polyline", id=f"{name}-{line.id}", points=vertices)
     for index, (label, color) in enumerate((
-        ("Reference", "#2dd4bf"), ("Scratch / Micro-scratch", "#f59e0b"), ("Uncertain", "#64748b"),
+        ("Reference", "#2dd4bf"), ("Line", "#f59e0b"),
     )):
         text = ET.SubElement(root, "text", x="22", y=str(22 + index * 19),
                              fill=color, **{"font-size": "13", "font-family": "sans-serif"})
@@ -201,7 +200,6 @@ def compare_reference(path: Path, result: dict, directory: Path) -> dict:
         Line(obj["id"], np.asarray(obj["geometry"]["points"]), obj["category"])
         for obj in result["objects"] if obj["geometry"]["type"] == "polyline"
     ]
-    classified = [line for line in candidates if line.category in CLASSIFIED_LINES]
     write_comparison(directory / "reference-comparison.svg", reference, candidates)
     sampled = sample_lines(reference)
     return {
@@ -209,7 +207,6 @@ def compare_reference(path: Path, result: dict, directory: Path) -> dict:
         "reference_length": round(float(sampled.weights.sum()), 2),
         "units": "viewBox units (0–1000), not physical dimensions",
         "direction_tolerance_degrees": 30,
-        "classified": compare_geometry(reference, classified),
         "all_lines": compare_geometry(reference, candidates),
         "diagnostics": diagnostic_support(reference, result, directory),
         "warning": "Approximate map alignment and incomplete reference; proximity is not validated precision or recall.",

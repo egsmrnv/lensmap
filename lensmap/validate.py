@@ -16,6 +16,7 @@ from .settings import CATEGORIES, Settings
 
 
 PROFILES = {
+    "single": (5, 6),
     "baseline": (5, 6),
     "strong-lines": (10, 6),
     "sensitive-points": (5, 4),
@@ -61,7 +62,7 @@ def check_profiles(destinations):
         a = json.loads((path_a / "analysis.json").read_text())
         b = json.loads((path_b / "analysis.json").read_text())
         assert [f["name"] for f in a["frames"]] == [f["name"] for f in b["frames"]]
-        threshold_a, threshold_b = a["settings"]["line_threshold"], b["settings"]["line_threshold"]
+        threshold_a, threshold_b = [(r["settings"]["line_threshold"], r["settings"]["line_low_ratio"]) for r in (a, b)]
         assert a["usable_area_fraction"] == b["usable_area_fraction"]
         for frame_a, frame_b in zip(a["frames"], b["frames"]):
             for key in ("matrix", "quality"):
@@ -105,7 +106,7 @@ def summarize(folder, paths, result, comparison, profile):
         "usable_area_fraction": result["usable_area_fraction"],
         "review_frames": sum(f["quality"] == "review" for f in result["frames"]),
         "excluded_frames": sum(f["quality"] == "excluded" for f in result["frames"]),
-        "classified_line_comparison": comparison["classified"]["at_tolerance"],
+        "line_low_threshold": result["settings"]["line_low_ratio"] * result["settings"]["line_threshold"],
         "all_line_comparison": comparison["all_lines"]["at_tolerance"],
         "diagnostic_support": comparison["diagnostics"],
     }
@@ -122,20 +123,20 @@ def write_summary(directory, rows):
         "",
         "Координатная близость к независимым картам. Метрики условны из-за приблизительного совмещения и неполноты эталонов. Допуск 10 единиц viewBox и 30° по направлению. Для пустой карты доли не определены.",
         "",
-        "| Серия | Пороги Л/Т | Эталон | Линии S+M | Uncertain | Point | Длина эталона рядом с S+M | Длина S+M рядом с эталоном | Эталон рядом с маской линий (5) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Серия | Пороги Л/Т | Эталон | Линии | Point | Длина эталона рядом с линиями | Длина линий рядом с эталоном | Эталон рядом с маской линий (5) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in rows:
         counts = row["candidate_counts"]
-        metric = row["classified_line_comparison"]["10"]
+        metric = row["all_line_comparison"]["10"]
         report.append(
-            f"| {row['series']} | {row['line_threshold']}/{row['point_threshold']} | {row['reference_lines']} | "
-            f"{counts['Scratch'] + counts['Micro-scratch']} | {counts['Uncertain']} | {counts['Point']} | "
+            f"| {row['series']} | {row['line_low_threshold']:g}–{row['line_threshold']}/{row['point_threshold']} | {row['reference_lines']} | "
+            f"{counts['Line']} | {counts['Point']} | "
             f"{percent(metric['reference_length_fraction_near_candidates'])} | "
             f"{percent(metric['candidate_length_fraction_near_reference'])} | "
             f"{percent(row['diagnostic_support']['reference_length_near_line_response'])} |"
         )
-    report.extend(["", "Полные метрики допусков 5, 10 и 20, все линейные кандидаты и покадровые данные сохранены в JSON. В SVG-сопоставлении бирюзовые линии — эталон, оранжевые — Scratch/Micro-scratch, серые — Uncertain."])
+    report.extend(["", "Полные метрики допусков 5, 10 и 20, все линейные кандидаты и покадровые данные сохранены в JSON. В SVG-сопоставлении бирюзовые линии — эталон, оранжевые — найденные линии."])
     (directory / "summary.md").write_text("\n".join(report) + "\n", encoding="utf-8")
 
 
@@ -159,7 +160,7 @@ def main():
     completed = {folder.name: [] for folder in folders}
     for profile in dict.fromkeys(args.profiles):
         line_threshold, point_threshold = PROFILES[profile]
-        settings = Settings(line_threshold=line_threshold, point_threshold=point_threshold)
+        settings = Settings(line_low_ratio=1 if profile == "single" else .8, line_threshold=line_threshold, point_threshold=point_threshold)
         for folder in folders:
             paths = sorted(p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.stem != "scratch-map")
             destination = args.output / folder.name if args.profiles == ["baseline"] else args.output / profile / folder.name

@@ -90,6 +90,14 @@ def estimate(rgb, settings: Settings, filename):
         marker_candidates(small, settings.orange_color, settings.marker_hue_tolerance),
         marker_candidates(small, settings.blue_color, settings.marker_hue_tolerance),
     ]
+    override = settings.overrides.get(filename, {})
+    for index, key in enumerate(("marker1", "marker2")):
+        if key in override:
+            x, y = override[key]
+            if not (0 <= x < w and 0 <= y < h):
+                raise ValueError(f"Invalid {key} for {filename}")
+            # A clicked marker takes precedence over competing colour matches.
+            marker_sets[index] = [(x * scale, y * scale, float("inf"))]
     targets = [settings.orange_angle, settings.blue_angle]
     center = np.array([sw / 2, sh / 2], dtype=float)
     selected = [m[0] if m else None for m in marker_sets]
@@ -148,6 +156,15 @@ def estimate(rgb, settings: Settings, filename):
         _, center, radius, stretch, axes, angle = rectification
         ellipse = {"axes": (axes / scale).tolist(), "angle": float(angle)}
         boundary_source = "ellipse estimate"
+    cx, cy = center / scale
+    cx = float(override.get("cx", cx))
+    cy = float(override.get("cy", cy))
+    radius = float(override.get("radius", radius / scale))
+    manual_boundary = any(key in override for key in ("cx", "cy", "radius"))
+    if manual_boundary:
+        stretch = np.eye(2)
+        ellipse = None
+        center = np.array([cx, cy]) * scale
     shifts = [angle_difference(clock_angle(*(stretch @ (np.array(m[:2]) - center))), t)
               for m, t in zip(selected, targets) if m]
     disagreement = abs(angle_difference(shifts[0], shifts[1])) if len(shifts) == 2 else None
@@ -157,20 +174,12 @@ def estimate(rgb, settings: Settings, filename):
     rotation = math.degrees(math.atan2(np.mean(np.sin(np.deg2rad(shifts))),
                                        np.mean(np.cos(np.deg2rad(shifts))))) if shifts else None
 
-    override = settings.overrides.get(filename, {})
-    cx, cy = center / scale
-    cx = float(override.get("cx", cx))
-    cy = float(override.get("cy", cy))
-    radius = float(override.get("radius", radius / scale))
     rotation = override.get("rotation", rotation)
-    if override and any(key in override for key in ("cx", "cy", "radius", "rotation")):
-        stretch = np.eye(2)
-        ellipse = None
     if not (0 <= cx < w and 0 <= cy < h and 10 < radius <= max(w, h)):
         raise ValueError(f"Invalid geometry override for {filename}")
     if rotation is not None:
         rotation = float(rotation)
-    manual = bool(override)
+    manual = any(key != "excluded" for key in override)
     quality = "review"
     if paired and best and disagreement is not None and disagreement < 16:
         quality = "estimated"
@@ -185,7 +194,7 @@ def estimate(rgb, settings: Settings, filename):
         matrix = np.column_stack((linear, [CENTER, CENTER] - linear @ [cx, cy]))
     info = dict(
         cx=cx, cy=cy, radius=radius, rotation=rotation, quality=quality,
-        boundary_source="manual" if manual else boundary_source,
+        boundary_source="manual" if manual_boundary else boundary_source,
         markers=[None if m is None else [m[0] / scale, m[1] / scale] for m in selected],
         marker_disagreement=disagreement, width=w, height=h,
         matrix=None if matrix is None else matrix.tolist(),

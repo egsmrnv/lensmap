@@ -1,0 +1,14 @@
+**
+!requirements.txt
+!lensmap/
+!lensmap/*.py
+!frontend/
+!frontend/src/
+!frontend/src/**
+!frontend/package*.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+frontend/node_modules/
+frontend/dist/
+lensmap/__pycache__/

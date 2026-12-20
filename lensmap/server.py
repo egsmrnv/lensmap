@@ -1,6 +1,7 @@
-"""Loopback-only HTTP interface for local processing and artifacts."""
+"""Single-process HTTP interface for local processing and artifacts."""
 import json
 import shutil
+import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,8 +15,8 @@ from .pipeline import EXTENSIONS, inspect
 from .settings import Settings
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNS = ROOT / "runs" / "web"
-RUNS.mkdir(parents=True, exist_ok=True)
+_session = tempfile.TemporaryDirectory(prefix="lensmap-")
+RUNS = Path(_session.name)
 app = FastAPI(title="LensMap")
 executor = ThreadPoolExecutor(max_workers=1)
 lock = Lock()
@@ -83,13 +84,15 @@ def get_samples():
             for name, folder in samples().items()]
 
 
-@app.get("/api/runs")
-def list_runs():
-    result = []
-    for p in RUNS.iterdir():
-        if (p / "artifacts" / "analysis.json").is_file():
-            result.append({"id": p.name, "name": (p / "title.txt").read_text(), "time": p.stat().st_mtime})
-    return sorted(result, key=lambda row: row["time"], reverse=True)
+@app.delete("/api/runs/{job_id}")
+def discard(job_id: str):
+    directory = run_path(job_id)
+    with lock:
+        if jobs.get(job_id, {}).get("state") not in ("complete", "failed"):
+            raise HTTPException(409, "Inspection in progress")
+        jobs.pop(job_id)
+    shutil.rmtree(directory)
+    return {"discarded": True}
 
 
 @app.post("/api/sample")
@@ -103,7 +106,6 @@ def analyze_sample(name: str = Form(...), settings: str = Form("{}")):
 
 @app.post("/api/upload")
 def upload(files: list[UploadFile], settings: str = Form("{}")):
-    import tempfile
     parsed = parse_settings(settings)
     if not files:
         raise HTTPException(422, "Select at least one photograph")
@@ -117,7 +119,7 @@ def upload(files: list[UploadFile], settings: str = Form("{}")):
             with path.open("wb") as target:
                 shutil.copyfileobj(file.file, target)
             paths.append(path)
-        return create_job(paths, parsed, paths[0].stem if len(paths) == 1 else f"Series ({len(paths)} photos)")
+        return create_job(paths, parsed, paths[0].stem if len(paths) == 1 else f"{paths[0].stem} · {len(paths)} фото")
 
 
 @app.post("/api/runs/{job_id}/reanalyze")

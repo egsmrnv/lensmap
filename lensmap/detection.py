@@ -17,12 +17,18 @@ def normalize(rgb, coverage, settings):
     luminance = np.sqrt(gray / 255) * 255
     smooth = cv2.GaussianBlur(gray, (0, 0), 8)
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    saturation = np.max(rgb, axis=2) >= settings.glare_threshold
+    saturation = hsv[..., 2] >= settings.glare_threshold
     # Also exclude broad, bright reflections surrounding clipped highlights.
     # Strong chromatic highlights and bright bands indicate optical reflections.
     chromatic_glint = (hsv[..., 1] > 125) & (hsv[..., 2] > 85)
-    glare = saturation | chromatic_glint | (smooth > settings.glare_threshold * .46)
-    glare = cv2.dilate(glare.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))) > 0
+    # A clipped speck or narrow ridge is evidence, not a broad reflection.
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    bright = (saturation | chromatic_glint).astype(np.uint8)
+    core = cv2.morphologyEx(bright, cv2.MORPH_OPEN, kernel)
+    glare = cv2.dilate(core, kernel) > 0
+    local_background = cv2.GaussianBlur(gray, (0, 0), 3)
+    glare |= local_background > settings.glare_threshold * .68
+    peak = cv2.GaussianBlur(gray, (0, 0), .65) - local_background
     usable = DISC & coverage & ~glare & (smooth >= settings.min_signal)
     background = cv2.GaussianBlur(luminance, (0, 0), 14)
     fine = luminance - cv2.GaussianBlur(luminance, (0, 0), 1.2)
@@ -34,7 +40,7 @@ def normalize(rgb, coverage, settings):
     medium_gradient = cv2.magnitude(cv2.Sobel(medium, cv2.CV_32F, 1, 0, ksize=3),
                                     cv2.Sobel(medium, cv2.CV_32F, 0, 1, ksize=3)) / 8
     denominator = 2.2 + 1.7 * noise + 1.2 * broad_gradient + .9 * medium_gradient
-    return luminance, background, denominator, usable, glare
+    return luminance, background, denominator, usable, glare, peak
 
 
 def response_maps(luminance, denominator, usable):
@@ -55,14 +61,14 @@ def response_maps(luminance, denominator, usable):
         spots = np.where(a * b > 0, small, 0) * 4 / denominator
         if sigma <= 2.4:
             line = np.maximum(line, ridge)
-        if sigma <= 2.4:
             point = np.maximum(point, spots)
         if sigma >= 3.8:
             broad = np.maximum(broad, spots)
     # Oriented matched filters recover faint but coherent thin lines that an
     # isolated Hessian response can miss. Require a local contrast observation
     # at each retained pixel so the filter does not bridge invisible gaps.
-    local = np.abs(luminance - cv2.GaussianBlur(luminance, (0, 0), 2.2)) * 3 / denominator
+    detail = luminance - cv2.GaussianBlur(luminance, (0, 0), 2.2)
+    local = np.abs(detail) * 3 / denominator
     coherent = np.zeros_like(line)
     for length in (13, 25):
         extent = length // 2 + 4
@@ -79,7 +85,7 @@ def response_maps(luminance, denominator, usable):
             contrast = np.abs(cv2.filter2D(luminance, cv2.CV_32F, kernel)) * 5 / denominator
             coherent = np.maximum(coherent, contrast)
     line = np.maximum(line, np.minimum(coherent, local * 2))
-    return [np.where(usable, response, 0).astype(np.float32) for response in (line, point, broad)]
+    return [np.where(usable, response, 0) for response in (line, point, broad)], detail
 
 
 def paths_from_skeleton(mask):
@@ -133,45 +139,63 @@ def candidate(category, points, kind, score, threshold, frame, quality, radius=N
     }
 
 
+def line_components(response, high, ratio):
+    """Keep 8-connected low-threshold regions containing a strong seed."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (response >= high * ratio).astype(np.uint8), connectivity=8)
+    seeded = np.zeros(count, dtype=bool)
+    seeded[labels[response >= high]] = True
+    seeded[0] = False
+    return seeded[labels].astype(np.uint8), labels, stats, np.flatnonzero(seeded)
+
+
 def detect(rgb, coverage, settings: Settings, frame, quality):
-    luminance, background, denominator, usable, glare = normalize(rgb, coverage, settings)
-    line, point, broad = response_maps(luminance, denominator, usable)
+    luminance, background, denominator, usable, glare, peak = normalize(rgb, coverage, settings)
+    (line, point, broad), detail = response_maps(luminance, denominator, usable)
     objects = []
-    line_binary = (line >= settings.line_threshold).astype(np.uint8)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(line_binary)
-    used = np.zeros_like(line_binary)
-    for i in range(1, count):
-        x, y, w, h, area = stats[i]
-        if area < 9 or max(w, h) < 8 or area > 15000:
-            continue
-        component = labels[y:y+h, x:x+w] == i
-        for path in paths_from_skeleton(component):
-            if len(path) < 10:
+    used = np.zeros(line.shape, np.uint8)
+    line_binary = np.zeros_like(used)
+    # Separate bright and dark ridges before thinning. A narrow bright streak
+    # otherwise joins its own dark flanks into one thick branched component.
+    for polarity in (1, -1):
+        response = np.where(detail * polarity > 0, line, 0)
+        if polarity < 0:
+            # Require a real local trough, not a halo beside a bright spot.
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+            trough = cv2.morphologyEx(luminance, cv2.MORPH_BLACKHAT, kernel)
+            response[(trough < 4) | (-detail < cv2.dilate(detail, kernel))] = 0
+        mask, labels, stats, components = line_components(
+            response, settings.line_threshold, settings.line_low_ratio)
+        line_binary |= mask
+        for i in components:
+            x, y, w, h, area = stats[i]
+            if area < 9 or max(w, h) < 8 or area > 15000:
                 continue
-            path += [x, y]
-            length = float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())
-            extent = float(np.linalg.norm(np.ptp(path, axis=0)))
-            if length < 11 or extent < 7 or length / max(extent, 1) > 2.6:
-                continue
-            # Broad regions and almost circular arcs often originate in reflections.
-            width = area / max(length, 1)
-            if width > 10:
-                continue
-            indices = path.astype(int)
-            score = float(np.percentile(line[indices[:, 1], indices[:, 0]], 75))
-            category = "Scratch" if length >= 46 else "Micro-scratch"
-            radial = np.linalg.norm(path - [CENTER, CENTER], axis=1)
-            # Arc following the barrel or an annular reflection is ambiguous.
-            annular = np.ptp(radial) < max(6, length * .28) and np.mean(radial) > RADIUS * .50
-            if width > 6.5 or annular:
-                category = "Uncertain"
-            simplified = cv2.approxPolyDP(path, .65, False).reshape(-1, 2)
-            objects.append(candidate(category, simplified, "polyline", score, settings.line_threshold, frame, quality))
-            cv2.polylines(used, [indices], False, 255, 5)
+            component = labels[y:y+h, x:x+w] == i
+            for path in paths_from_skeleton(component):
+                if len(path) < 10:
+                    continue
+                path += [x, y]
+                length = float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())
+                extent = float(np.linalg.norm(np.ptp(path, axis=0)))
+                if length < 11 or extent < 7 or length / max(extent, 1) > 2.6:
+                    continue
+                # Broad regions and almost circular arcs often originate in reflections.
+                width = area / max(length, 1)
+                if width > 10:
+                    continue
+                indices = path.astype(int)
+                score = float(np.percentile(line[indices[:, 1], indices[:, 0]], 75))
+                simplified = cv2.approxPolyDP(path, .65, False).reshape(-1, 2)
+                objects.append(candidate("Line", simplified, "polyline", score, settings.line_threshold, frame, quality))
+                cv2.polylines(used, [indices], False, 255, 5)
+    # High-contrast pinpoints can inflate their own local noise estimate.
+    # Add an absolute, compact bright-spot response independent of that estimate.
+    point = np.maximum(point, np.where(usable, peak / 8, 0))
     # Spot components: compact, scale-limited, excluding line evidence nearby.
     for response, kind, threshold, min_area, max_area in (
         (point, "Point", settings.point_threshold, 2, 100),
-        (broad, "Contamination", settings.point_threshold * 1.35, 35, 500),
+        (broad, "Point", settings.point_threshold * 1.35, 35, 500),
     ):
         binary = ((response >= threshold) & (used == 0)).astype(np.uint8)
         count, labels, stats, centers = cv2.connectedComponentsWithStats(binary)

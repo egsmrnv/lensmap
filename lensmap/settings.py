@@ -1,7 +1,7 @@
 from dataclasses import asdict, dataclass, field
 
-CATEGORIES = ["Scratch", "Micro-scratch", "Point", "Contamination", "Uncertain"]
-COLORS = dict(zip(CATEGORIES, ["#ef4444", "#f59e0b", "#22d3ee", "#a855f7", "#9ca3af"]))
+CATEGORIES = ["Line", "Point"]
+COLORS = {"Line": "#ffb545", "Point": "#22d3ee"}
 SIZE = 1600
 CENTER = SIZE / 2
 RADIUS = SIZE * 0.48
@@ -10,6 +10,7 @@ RADIUS = SIZE * 0.48
 @dataclass
 class Settings:
     line_threshold: float = 5.0
+    line_low_ratio: float = 0.8
     point_threshold: float = 6.0
     orange_color: str = "#e84032"
     blue_color: str = "#329cb9"
@@ -23,6 +24,8 @@ class Settings:
     overrides: dict = field(default_factory=dict)
 
     def __post_init__(self):
+        if not 0.5 <= self.line_low_ratio <= 1:
+            raise ValueError("line_low_ratio must be between 0.5 and 1")
         for name in ("line_threshold", "point_threshold"):
             if not 1 <= getattr(self, name) <= 30:
                 raise ValueError(f"{name} must be between 1 and 30")

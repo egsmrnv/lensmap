@@ -14,10 +14,10 @@ import {
   type XY,
 } from "./types";
 import { exportResult, updatedResult } from "./exports";
+import { PhotoLayer } from "./PhotoLayer";
 import "./style.css";
 
 type Sample = { name: string; count: number };
-type Run = { id: string; name: string; time: number };
 type Job = {
   state: string;
   done?: number;
@@ -26,7 +26,8 @@ type Job = {
   error?: string;
   name?: string;
 };
-type Tool = "pan" | "point" | "polyline";
+type PickTool = "center" | "radius" | "marker1" | "marker2";
+type Tool = PickTool | "pan" | "point" | "polyline";
 const percentage = (n: number | undefined) =>
   n === undefined ? "—" : Math.round(n * 100) + "%";
 const asset = (id: string, path: string) =>
@@ -54,12 +55,14 @@ async function api<T>(path: string, body?: FormData): Promise<T> {
 
 function Shape({
   geometry,
+  magnified,
   color,
   selected = false,
   interactive = false,
   onClick,
 }: {
   geometry: Geometry;
+  magnified: boolean;
   color: string;
   selected?: boolean;
   interactive?: boolean;
@@ -68,6 +71,7 @@ function Shape({
   const props = {
     stroke: color,
     strokeWidth: selected ? 3.5 : 1.8,
+    vectorEffect: "non-scaling-stroke",
     strokeLinecap: "round" as const,
     strokeLinejoin: "round" as const,
   };
@@ -89,7 +93,10 @@ function Shape({
             cx={geometry.points[0][0]}
             cy={geometry.points[0][1]}
             r={Math.max(2.2, geometry.radius ?? 2)}
-            fill={color}
+            fill={magnified ? "none" : color}
+            stroke={magnified ? color : "none"}
+            strokeWidth="1.5"
+            vectorEffect="non-scaling-stroke"
           />
           {selected && (
             <circle
@@ -117,6 +124,7 @@ function Shape({
               points={geometry.points.map((p) => p.join(",")).join(" ")}
               stroke="#fff"
               strokeWidth="6"
+              vectorEffect="non-scaling-stroke"
               fill="none"
               strokeLinecap="round"
             />
@@ -150,9 +158,17 @@ function originalTransform(frame: Frame) {
   return `matrix(${(e / det) * 1.6 * scale} ${(-d / det) * 1.6 * scale} ${(-b / det) * 1.6 * scale} ${(a / det) * 1.6 * scale} ${((b * f - e * c) / det) * scale + ox} ${((d * c - a * f) / det) * scale + oy})`;
 }
 
+function sourceLabel(frame: Frame) {
+  const names: Record<string, string> = {
+    "circle estimate": "Окружность",
+    "ellipse estimate": "Эллипс",
+    "marker ratio estimate": "По радиусу меток",
+    manual: "Вручную",
+  };
+  return names[frame.boundary_source ?? ""] ?? "Нет границы";
+}
 function App() {
   const [samples, setSamples] = useState<Sample[]>([]);
-  const [runs, setRuns] = useState<Run[]>([]);
   const [jobId, setJobId] = useState("");
   const [title, setTitle] = useState("");
   const [job, setJob] = useState<Job | null>(null);
@@ -165,48 +181,58 @@ function App() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState<Set<Category>>(new Set(categories));
-  const [lineVisible, setLineVisible] = useState(true);
-  const [pointVisible, setPointVisible] = useState(true);
   const [overlay, setOverlay] = useState(true);
   const [opacity, setOpacity] = useState(100);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<XY>([500, 500]);
   const [tool, setTool] = useState<Tool>("pan");
-  const [manualCategory, setManualCategory] = useState<Category>("Scratch");
+  const [manualCategory, setManualCategory] = useState<Category>("Line");
   const [draft, setDraft] = useState<XY[]>([]);
-  const [onlyFrame, setOnlyFrame] = useState(false);
+  const [guides, setGuides] = useState(true);
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
   const [query, setQuery] = useState("");
   const [exportFormat, setExportFormat] = useState<"svg" | "png" | "json">(
     "svg",
   );
-  const [saved, setSaved] = useState(false);
+
   const canvas = useRef<SVGSVGElement>(null);
   const dragging = useRef<{ point: XY; center: XY; moved: boolean } | null>(
     null,
   );
   const fileInput = useRef<HTMLInputElement>(null);
   const frame = result?.frames.find((f) => f.id === frameId);
-  const selected = objects.find((o) => o.id === selection);
-  const count = useMemo(
+  const perFrame = ![
+    "map",
+    "combined",
+    "coverage",
+    "usable_coverage",
+    "reference",
+  ].includes(stage);
+  const coverage = perFrame
+    ? frame?.usable_fraction
+    : result?.usable_area_fraction;
+  const frameCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const obj of objects)
+      for (const e of obj.evidence)
+        counts[e.frame] = (counts[e.frame] ?? 0) + 1;
+    return counts;
+  }, [objects]);
+  const scoped = useMemo(
     () =>
-      Object.fromEntries(
-        categories.map((c) => [
-          c,
-          objects.filter((o) => o.category === c).length,
-        ]),
-      ),
-    [objects],
+      perFrame
+        ? objects.flatMap((o) => {
+            const evidence = o.evidence.find((e) => e.frame === frameId);
+            return evidence ? [{ ...o, geometry: evidence.geometry }] : [];
+          })
+        : objects,
+    [perFrame, objects, frameId],
   );
-  const filtered = useMemo(
-    () =>
-      objects.filter(
-        (o) =>
-          visible.has(o.category) &&
-          (o.geometry.type === "point" ? pointVisible : lineVisible) &&
-          (!onlyFrame || o.evidence.some((e) => e.frame === frameId)),
-      ),
-    [objects, visible, pointVisible, lineVisible, onlyFrame, frameId],
-  );
+  const selected = scoped.find((o) => o.id === selection);
+  const count = { Line: 0, Point: 0 };
+  for (const o of scoped) count[o.category]++;
+  const filtered = scoped.filter((o) => visible.has(o.category));
   const list = filtered.filter(
     (o) =>
       !query ||
@@ -214,54 +240,47 @@ function App() {
         v.toLowerCase().includes(query.toLowerCase()),
       ),
   );
-  const refresh = () =>
-    api<Run[]>("/api/runs")
-      .then(setRuns)
-      .catch(() => {});
   useEffect(() => {
     api<Sample[]>("/api/samples")
       .then(setSamples)
       .catch((e) => setError(e.message));
-    refresh();
   }, []);
-  useEffect(() => {
-    if (!result || !jobId) return;
-    const timeout = setTimeout(() => {
-      try {
-        localStorage.setItem(
-          "lensmap-edits:" + jobId,
-          JSON.stringify({ objects, colors: settings.colors }),
-        );
-        setSaved(true);
-      } catch {
-        setSaved(false);
-      }
-    }, 300);
-    return () => clearTimeout(timeout);
-  }, [objects, jobId, result, settings.colors]);
-
-  function load(id: string, r: Result, name: string) {
+  const edited = result && objects !== result.objects;
+  function discard(id: string) {
+    if (id) fetch("/api/runs/" + id, { method: "DELETE" }).catch(() => {});
+  }
+  function load(id: string, r: Result, name: string, keepFrame: boolean) {
     setJobId(id);
     setTitle(name);
     setResult(r);
-    setSaved(false);
-    let edits: { objects: Defect[]; colors: Settings["colors"] } | undefined;
-    try {
-      const raw = localStorage.getItem("lensmap-edits:" + id);
-      if (raw) edits = JSON.parse(raw);
-    } catch {}
-    setSettings({ ...r.settings, colors: edits?.colors ?? r.settings.colors });
-    setObjects(edits?.objects ?? r.objects);
-    setFrameId(r.frames.find((f) => f.matrix)?.id ?? r.frames[0]?.id ?? "");
-    setStage("combined");
+    setSettings(r.settings);
+    setObjects(r.objects);
+    const current =
+      r.frames.find(
+        (f) => keepFrame && f.id === frameId && f.images.original,
+      ) ??
+      r.frames.find((f) => f.matrix) ??
+      r.frames[0];
+    setFrameId(current.id);
+    setStage("original");
+    setVisible(new Set(categories));
+    setQuery("");
+    setOverlay(true);
+    setGuides(true);
+    setBrightness(100);
+    setContrast(100);
     setSelection("");
     setZoom(1);
     setPan([500, 500]);
     setDraft([]);
     setTool("pan");
-    setOnlyFrame(false);
   }
   async function process(path: string, form: FormData) {
+    if (
+      edited &&
+      !confirm("Ручные правки будут сброшены. Продолжить без экспорта?")
+    )
+      return;
     setBusy(true);
     setError("");
     setJob({ state: "queued" });
@@ -276,6 +295,7 @@ function App() {
       for (;;) {
         const state = await api<Job>("/api/runs/" + id);
         setJob(state);
+        if (state.state === "failed") discard(id);
         if (state.state === "failed")
           throw new Error(state.error ?? "Ошибка анализа");
         if (state.state === "complete") {
@@ -283,8 +303,9 @@ function App() {
             id,
             await api<Result>("/api/runs/" + id + "/result"),
             state.name ?? "Серия",
+            path.includes("/reanalyze"),
           );
-          refresh();
+          discard(jobId);
           break;
         }
         await delay(650);
@@ -294,18 +315,6 @@ function App() {
     } finally {
       setBusy(false);
       setJob(null);
-    }
-  }
-  async function openRun(run: Run) {
-    setError("");
-    try {
-      load(
-        run.id,
-        await api<Result>("/api/runs/" + run.id + "/result"),
-        run.name,
-      );
-    } catch (e) {
-      setError((e as Error).message);
     }
   }
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
@@ -318,14 +327,37 @@ function App() {
     process("/api/upload", form);
     if (fileInput.current) fileInput.current.value = "";
   }
-  function chooseFrame(f: Frame, nextStage = "aligned") {
+  function chooseFrame(f: Frame, nextStage = perFrame ? stage : "original") {
     setFrameId(f.id);
     setStage(f.images[nextStage] ? nextStage : "original");
-    setZoom(1);
-    setPan([500, 500]);
+    if (!f.images[nextStage] || stage !== nextStage) {
+      setZoom(1);
+      setPan([500, 500]);
+    }
     setDraft([]);
     setTool("pan");
   }
+  useEffect(() => {
+    function step(e: KeyboardEvent) {
+      if (
+        !result ||
+        (e.target as Element)?.closest("input,select,textarea") ||
+        !["ArrowLeft", "ArrowRight"].includes(e.key)
+      )
+        return;
+      const next =
+        result.frames[
+          result.frames.findIndex((f) => f.id === frameId) +
+            (e.key === "ArrowRight" ? 1 : -1)
+        ];
+      if (next) {
+        e.preventDefault();
+        chooseFrame(next);
+      }
+    }
+    window.addEventListener("keydown", step);
+    return () => window.removeEventListener("keydown", step);
+  });
   const imagePath =
     stage === "map"
       ? undefined
@@ -381,15 +413,53 @@ function App() {
     setObjects((prev) => [...prev, item]);
     setSelection(item.id);
     setVisible((prev) => new Set([...prev, manualCategory]));
-    if (kind === "point") setPointVisible(true);
-    else setLineVisible(true);
+    setOverlay(true);
     setDraft([]);
     setTool("pan");
   }
+  const picking = tool !== "pan" && tool !== "point" && tool !== "polyline";
+  const override = frame && settings.overrides[frame.name];
+  const cx = override?.cx ?? frame?.cx ?? 0,
+    cy = override?.cy ?? frame?.cy ?? 0;
+  const scale = 1000 / Math.max(frame?.width || 1, frame?.height || 1);
+  const ox = (1000 - (frame?.width || 0) * scale) / 2,
+    oy = (1000 - (frame?.height || 0) * scale) / 2;
+  const ellipse =
+    override?.cx == null && override?.cy == null && override?.radius == null
+      ? frame?.ellipse
+      : null;
+  const markers = [
+    override?.marker1 ?? frame?.markers?.[0],
+    override?.marker2 ?? frame?.markers?.[1],
+  ];
   function handleClick(e: React.MouseEvent<SVGSVGElement>) {
     if (dragging.current?.moved) return;
     if (tool === "pan") {
       setSelection("");
+      return;
+    }
+    if (picking && frame?.width && frame.height && stage === "original") {
+      const [px, py] = locate(e);
+      const x = Math.round((px - ox) / scale),
+        y = Math.round((py - oy) / scale);
+      if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return;
+      const radius = Math.hypot(x - cx, y - cy);
+      if (
+        tool === "radius" &&
+        (radius <= 10 || radius > Math.max(frame.width, frame.height))
+      )
+        return;
+      const change =
+        tool === "center"
+          ? { cx: x, cy: y }
+          : tool === "radius"
+            ? { radius }
+            : { [tool]: [x, y] };
+      update("overrides", {
+        ...settings.overrides,
+        [frame.name]: { ...override, ...change },
+      });
+      setTool("pan");
       return;
     }
     if (!canDraw) return;
@@ -486,15 +556,12 @@ function App() {
               </button>
             </div>
           )}
-          <span className="local">
-            <i /> Локально
-          </span>
           <button
             disabled={busy}
             className="primary"
             onClick={() => fileInput.current?.click()}
           >
-            ＋ Загрузить фото
+            ＋ Новая серия
           </button>
           <input
             ref={fileInput}
@@ -522,52 +589,35 @@ function App() {
           <progress max={job?.total ?? 1} value={job?.done ?? 0} />
         </div>
       )}
-      <main className="workspace">
+      <main className="workspace" inert={busy}>
         <aside className="left pane">
           <div className="pane-head">
             <span>ИСТОЧНИКИ</span>
             <span>{result?.frames.length ?? 0}</span>
           </div>
-          <details open={!result}>
-            <summary>Эталонные серии</summary>
-            <div className="sample-list">
-              {samples.map((s) => (
-                <button
-                  disabled={busy}
-                  key={s.name}
-                  onClick={() => {
-                    const f = new FormData();
-                    f.append("name", s.name);
-                    process("/api/sample", f);
-                  }}
-                >
-                  <span>{s.name}</span>
-                  <small>{s.count} фото →</small>
-                </button>
-              ))}
-            </div>
-          </details>
-          {runs.length > 0 && (
-            <details>
-              <summary>История анализа</summary>
+          {samples.length > 0 && (
+            <details open={!result}>
+              <summary>Эталонные серии</summary>
               <div className="sample-list">
-                {runs.map((r) => (
-                  <button key={r.id} disabled={busy} onClick={() => openRun(r)}>
-                    <span>{r.name}</span>
-                    <small>
-                      {new Date(r.time * 1000).toLocaleTimeString("ru-RU", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}{" "}
-                      →
-                    </small>
+                {samples.map((s) => (
+                  <button
+                    disabled={busy}
+                    key={s.name}
+                    onClick={() => {
+                      const f = new FormData();
+                      f.append("name", s.name);
+                      process("/api/sample", f);
+                    }}
+                  >
+                    <span>{s.name}</span>
+                    <small>{s.count} фото →</small>
                   </button>
                 ))}
               </div>
             </details>
           )}
           <div className="pane-head frames-title">
-            <span>КАДРЫ</span>
+            <span>КАДРЫ ← →</span>
             <span>
               {result?.frames.filter((f) => f.matrix).length ?? 0} совмещено
             </span>
@@ -580,7 +630,11 @@ function App() {
                 onClick={() => chooseFrame(f)}
               >
                 {f.images.original ? (
-                  <img src={asset(jobId, f.images.original)} alt="" />
+                  <img
+                    loading="lazy"
+                    src={asset(jobId, f.images.thumbnail ?? f.images.original)}
+                    alt=""
+                  />
                 ) : (
                   <div className="missing-thumbnail">!</div>
                 )}
@@ -597,7 +651,8 @@ function App() {
                           : ""
                     }
                   >
-                    {qualityLabels[f.quality]} · {percentage(f.usable_fraction)}
+                    {qualityLabels[f.quality]} · {frameCounts[f.id] ?? 0}{" "}
+                    объектов
                   </small>
                 </div>
               </button>
@@ -660,7 +715,7 @@ function App() {
                 Сбросить коррекцию
               </button>
               <p className="small muted">
-                {frame.boundary_source} · расхождение меток{" "}
+                {sourceLabel(frame)} · расхождение меток{" "}
                 {frame.marker_disagreement == null
                   ? "—"
                   : Math.round(frame.marker_disagreement) + "°"}
@@ -672,7 +727,7 @@ function App() {
         <section className="center">
           <div className="viewbar">
             <div className="tabs">
-              {["combined", "aligned", "original", "map"].map((s) => (
+              {["original", "aligned", "combined", "map"].map((s) => (
                 <button
                   key={s}
                   className={stage === s ? "active" : ""}
@@ -693,7 +748,7 @@ function App() {
             <select
               aria-label="Промежуточные результаты"
               value={
-                ["combined", "aligned", "original", "map"].includes(stage)
+                ["original", "aligned", "combined", "map"].includes(stage)
                   ? ""
                   : stage
               }
@@ -746,22 +801,32 @@ function App() {
                 ↖ Выбор
               </button>
               <button
-                disabled={!result || !canDraw || !frame?.matrix}
+                disabled={!result || !(canDraw || original) || !frame?.matrix}
                 className={tool === "polyline" ? "active" : ""}
                 onClick={() => {
                   setStage("aligned");
+                  setOverlay(true);
+                  if (original) {
+                    setZoom(1);
+                    setPan([500, 500]);
+                  }
                   setTool("polyline");
-                  setManualCategory("Scratch");
+                  setManualCategory("Line");
                   setDraft([]);
                 }}
               >
                 ╱ Линия
               </button>
               <button
-                disabled={!result || !canDraw || !frame?.matrix}
+                disabled={!result || !(canDraw || original) || !frame?.matrix}
                 className={tool === "point" ? "active" : ""}
                 onClick={() => {
                   setStage("aligned");
+                  setOverlay(true);
+                  if (original) {
+                    setZoom(1);
+                    setPan([500, 500]);
+                  }
                   setTool("point");
                   setManualCategory("Point");
                   setDraft([]);
@@ -792,9 +857,99 @@ function App() {
                 checked={overlay}
                 onChange={(e) => setOverlay(e.target.checked)}
               />{" "}
-              Карта
+              Разметка
             </label>
           </div>
+          {result && imagePath && (
+            <div className="adjust">
+              <label>
+                Яркость <output>{brightness}%</output>
+                <input
+                  aria-label="Яркость"
+                  type="range"
+                  min="50"
+                  max="400"
+                  value={brightness}
+                  onChange={(e) => setBrightness(+e.target.value)}
+                />
+              </label>
+              <label>
+                Контраст <output>{contrast}%</output>
+                <input
+                  aria-label="Контраст"
+                  type="range"
+                  min="50"
+                  max="250"
+                  value={contrast}
+                  onChange={(e) => setContrast(+e.target.value)}
+                />
+              </label>
+              <button
+                onClick={() => {
+                  setBrightness(100);
+                  setContrast(100);
+                }}
+              >
+                Сброс
+              </button>
+            </div>
+          )}
+          {stage === "original" && frame?.width && (
+            <div className="adjust">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={guides}
+                  onChange={(e) => setGuides(e.target.checked)}
+                />
+                {sourceLabel(frame)}
+              </label>
+              {(["center", "radius", "marker1", "marker2"] as const).map(
+                (key, i) => (
+                  <button
+                    key={key}
+                    className={tool === key ? "active" : ""}
+                    onClick={() => {
+                      setGuides(true);
+                      setTool(tool === key ? "pan" : key);
+                      setDraft([]);
+                    }}
+                  >
+                    {i >= 2 && (
+                      <i
+                        style={{
+                          background:
+                            i === 2
+                              ? settings.orange_color
+                              : settings.blue_color,
+                        }}
+                      />
+                    )}
+                    {["Центр", "Край", "Метка 1", "Метка 2"][i]}
+                    {i >= 2 && !markers[i - 2] ? " ?" : ""}
+                  </button>
+                ),
+              )}
+              {dirty && (
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() =>
+                    process("/api/runs/" + jobId + "/reanalyze", new FormData())
+                  }
+                >
+                  Пересчитать
+                </button>
+              )}
+              <small>
+                {picking
+                  ? "Укажите положение на снимке"
+                  : dirty
+                    ? "Разметка до пересчёта"
+                    : "Для исправления выберите инструмент"}
+              </small>
+            </div>
+          )}
           <div
             className={"canvas-area " + (tool !== "pan" ? "drawing" : "")}
             onDragOver={(e) => e.preventDefault()}
@@ -808,7 +963,7 @@ function App() {
                 <span className="empty-lens">
                   <i />
                 </span>
-                <h1>Исследуйте поверхность</h1>
+                <h1>Новая серия</h1>
                 <p>
                   Добавьте фотографии одного объектива
                   <br />
@@ -824,89 +979,144 @@ function App() {
                 <small>HEIF / HIF · JPEG · PNG</small>
               </div>
             ) : (
-              <svg
-                ref={canvas}
-                className="lens-view"
-                viewBox={viewBox}
-                onClick={handleClick}
-                onPointerDown={handleDown}
-                onPointerMove={handleMove}
-                onPointerUp={handleUp}
-                onPointerCancel={() => {
-                  dragging.current = null;
-                }}
-                onWheel={(e) =>
-                  setZoom((z) =>
-                    Math.max(1, Math.min(16, z * (e.deltaY < 0 ? 1.12 : 0.89))),
-                  )
-                }
-              >
-                <rect x="0" y="0" width="1000" height="1000" fill="#080b0e" />
+              <div className="viewport">
                 {imagePath && (
-                  <image
-                    href={asset(jobId, imagePath)}
-                    width="1000"
-                    height="1000"
-                    preserveAspectRatio="xMidYMid meet"
+                  <PhotoLayer
+                    key={jobId + imagePath}
+                    src={asset(jobId, imagePath)}
+                    pan={pan}
+                    zoom={zoom}
+                    brightness={brightness}
+                    contrast={contrast}
                   />
                 )}
-                {!original && canOverlay && (
-                  <circle
-                    cx="500"
-                    cy="500"
-                    r="480"
-                    stroke="#647184"
-                    opacity=".55"
-                    strokeWidth="1.4"
-                    fill="none"
-                  />
-                )}
-                {canOverlay && overlay && (
-                  <g
-                    opacity={opacity / 100}
-                    transform={
-                      original && frame ? originalTransform(frame) : undefined
-                    }
-                  >
-                    {filtered.map((o) => (
-                      <Shape
-                        key={o.id}
-                        geometry={
-                          (["aligned", "original", "boundary"].includes(
-                            stage,
-                          ) && frameId
-                            ? o.evidence.find((e) => e.frame === frameId)
-                                ?.geometry
-                            : undefined) ?? o.geometry
+                <svg
+                  ref={canvas}
+                  className="lens-view"
+                  viewBox={viewBox}
+                  onClick={handleClick}
+                  onPointerDown={handleDown}
+                  onPointerMove={handleMove}
+                  onPointerUp={handleUp}
+                  onPointerCancel={() => {
+                    dragging.current = null;
+                  }}
+                  onWheel={(e) =>
+                    setZoom((z) =>
+                      Math.max(
+                        1,
+                        Math.min(16, z * (e.deltaY < 0 ? 1.12 : 0.89)),
+                      ),
+                    )
+                  }
+                >
+                  {stage === "original" && guides && frame?.width && (
+                    <g
+                      pointerEvents="none"
+                      transform={`translate(${ox} ${oy}) scale(${scale})`}
+                      fill="none"
+                      stroke="#74e8ba"
+                      strokeWidth={1.5 / scale / zoom}
+                    >
+                      <ellipse
+                        cx={cx}
+                        cy={cy}
+                        rx={
+                          ellipse?.axes[0] ?? override?.radius ?? frame.radius
                         }
-                        color={settings.colors[o.category]}
-                        selected={selection === o.id}
-                        interactive={tool === "pan"}
-                        onClick={() => setSelection(o.id)}
+                        ry={
+                          ellipse?.axes[1] ?? override?.radius ?? frame.radius
+                        }
+                        transform={`rotate(${ellipse?.angle ?? 0} ${cx} ${cy})`}
                       />
-                    ))}
-                  </g>
-                )}
-                {draft.length > 0 && (
-                  <g>
-                    <polyline
-                      points={draft.map((p) => p.join(",")).join(" ")}
-                      stroke={settings.colors[manualCategory]}
-                      strokeWidth="2"
+                      <path
+                        d={`M${cx - 9 / scale / zoom} ${cy}h${18 / scale / zoom} M${cx} ${cy - 9 / scale / zoom}v${18 / scale / zoom}`}
+                      />
+                      {markers.map(
+                        (m, i) =>
+                          m && (
+                            <g
+                              key={i}
+                              stroke={
+                                i === 0
+                                  ? settings.orange_color
+                                  : settings.blue_color
+                              }
+                            >
+                              <circle
+                                cx={m[0]}
+                                cy={m[1]}
+                                r={18 / scale}
+                                strokeWidth={3 / scale}
+                              />
+                              <text
+                                x={m[0]}
+                                y={m[1] + 6 / scale}
+                                textAnchor="middle"
+                                fill="white"
+                                stroke="black"
+                                paintOrder="stroke"
+                                fontSize={18 / scale}
+                              >
+                                {i + 1}
+                              </text>
+                            </g>
+                          ),
+                      )}
+                    </g>
+                  )}
+                  {!original && canOverlay && (
+                    <circle
+                      cx="500"
+                      cy="500"
+                      r="480"
+                      stroke="#647184"
+                      opacity=".55"
+                      strokeWidth="1.4"
                       fill="none"
                     />
-                    {draft.map(([x, y], i) => (
-                      <circle
-                        key={i}
-                        cx={x}
-                        cy={y}
-                        r="3.5"
-                        fill={settings.colors[manualCategory]}
+                  )}
+                  {canOverlay && overlay && (
+                    <g
+                      opacity={opacity / 100}
+                      transform={
+                        original && frame ? originalTransform(frame) : undefined
+                      }
+                    >
+                      {filtered.map((o) => (
+                        <Shape
+                          key={o.id}
+                          magnified={zoom >= 3}
+                          geometry={o.geometry}
+                          color={settings.colors[o.category]}
+                          selected={selection === o.id}
+                          interactive={tool === "pan"}
+                          onClick={() => setSelection(o.id)}
+                        />
+                      ))}
+                    </g>
+                  )}
+                  {draft.length > 0 && (
+                    <g>
+                      <polyline
+                        points={draft.map((p) => p.join(",")).join(" ")}
+                        stroke={settings.colors[manualCategory]}
+                        strokeWidth="2"
+                        fill="none"
                       />
-                    ))}
-                  </g>
-                )}
-              </svg>
+                      {draft.map(([x, y], i) => (
+                        <circle
+                          key={i}
+                          cx={x}
+                          cy={y}
+                          r="3.5"
+                          fill={settings.colors[manualCategory]}
+                        />
+                      ))}
+                    </g>
+                  )}
+                </svg>
+              </div>
             )}
             {result && (
               <div className="canvas-caption">
@@ -923,21 +1133,15 @@ function App() {
                     ? " · " + frame.name
                     : ""}
                 </span>
-                <span>1000 × 1000 · R480</span>
+                <span>
+                  {original && frame?.width
+                    ? frame.width + " × " + frame.height
+                    : "1000 × 1000 · R480"}
+                </span>
               </div>
             )}
-            {tool !== "pan" && (
+            {(tool === "point" || tool === "polyline") && (
               <div className="draw-panel">
-                <select
-                  value={manualCategory}
-                  onChange={(e) =>
-                    setManualCategory(e.target.value as Category)
-                  }
-                >
-                  {categories.map((c) => (
-                    <option key={c}>{c}</option>
-                  ))}
-                </select>
                 <span>
                   {tool === "point"
                     ? "Клик по точке"
@@ -966,26 +1170,21 @@ function App() {
           <div className="statusbar">
             <span>
               {result
-                ? filtered.length + " видимых объектов"
+                ? (canOverlay && overlay ? filtered.length : 0) + " на оверлее"
                 : "Карта дефектов"}
             </span>
-            <span
-              className={
-                result && result.usable_area_fraction < 0.65 ? "warn" : ""
-              }
-            >
+            <span className={coverage != null && coverage < 0.65 ? "warn" : ""}>
               {result
-                ? "Доступная область: " +
-                  percentage(result.usable_area_fraction)
-                : "Обработка на устройстве"}
+                ? "Доступная область: " + percentage(coverage)
+                : "Ожидание серии"}
             </span>
-            <span>{result && saved ? "Изменения сохранены локально" : ""}</span>
+            <span>{edited ? "Правки до экспорта" : ""}</span>
           </div>
         </section>
         <aside className="right pane">
           <div className="pane-head">
-            <span>КАНДИДАТЫ / ОБЪЕКТЫ</span>
-            <strong className="total">{objects.length}</strong>
+            <span>{perFrame ? "В КАДРЕ" : "ВО ВСЕЙ СЕРИИ"}</span>
+            <strong className="total">{scoped.length}</strong>
           </div>
           <div className="category-list">
             {categories.map((c) => (
@@ -1022,32 +1221,6 @@ function App() {
               </div>
             ))}
           </div>
-          <div className="filter-row">
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={lineVisible}
-                onChange={(e) => setLineVisible(e.target.checked)}
-              />{" "}
-              Линии
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={pointVisible}
-                onChange={(e) => setPointVisible(e.target.checked)}
-              />{" "}
-              Точки
-            </label>
-          </div>
-          <label className="check filter-row">
-            <input
-              type="checkbox"
-              checked={onlyFrame}
-              onChange={(e) => setOnlyFrame(e.target.checked)}
-            />{" "}
-            Только объекты текущего кадра
-          </label>
           <label className="slider">
             <span>
               Прозрачность наложения <b>{opacity}%</b>
@@ -1063,7 +1236,7 @@ function App() {
           {result && (
             <div className="quality-note">
               Автоматические кандидаты требуют проверки.{" "}
-              {result.usable_area_fraction < 0.65
+              {coverage != null && coverage < 0.65
                 ? "Значительная часть поверхности недоступна для анализа."
                 : "Оцените правильность границ и меток."}
             </div>
@@ -1074,7 +1247,7 @@ function App() {
           </div>
           <label className="slider">
             <span>
-              Порог линий <b>{settings.line_threshold.toFixed(1)}</b>
+              Верхний порог линий <b>{settings.line_threshold.toFixed(1)}</b>
             </span>
             <input
               type="range"
@@ -1084,7 +1257,26 @@ function App() {
               value={settings.line_threshold}
               onChange={(e) => update("line_threshold", +e.target.value)}
             />
-            <small>Ниже — выше чувствительность</small>
+          </label>
+          <label className="slider">
+            <span>
+              Продолжение линии{" "}
+              <b>
+                {(settings.line_threshold * settings.line_low_ratio).toFixed(2)}
+              </b>
+            </span>
+            <input
+              type="range"
+              min="0.5"
+              max="1"
+              step="0.05"
+              value={settings.line_low_ratio}
+              onChange={(e) => update("line_low_ratio", +e.target.value)}
+            />
+            <small>
+              Нижний порог · {Math.round(100 * settings.line_low_ratio)}% от
+              верхнего
+            </small>
           </label>
           <label className="slider">
             <span>
@@ -1101,19 +1293,27 @@ function App() {
           </label>
           <details>
             <summary>Метки, границы и блики</summary>
+            <p className="muted small">
+              Задайте цвета для серии. Если оттенок изменился на одном кадре,
+              укажите метку прямо на снимке.
+            </p>
             <div className="marker-settings">
               {(["orange", "blue"] as const).map((k) => (
                 <div className="marker-row" key={k}>
                   <input
                     type="color"
-                    aria-label={k + " marker"}
+                    aria-label={
+                      k === "orange" ? "Цвет метки 1" : "Цвет метки 2"
+                    }
                     value={settings[`${k}_color`]}
                     onChange={(e) => update(`${k}_color`, e.target.value)}
                   />
                   <span>{k === "orange" ? "Метка 1" : "Метка 2"}</span>
                   <input
                     type="number"
-                    aria-label={k + " angle"}
+                    aria-label={
+                      k === "orange" ? "Угол метки 1" : "Угол метки 2"
+                    }
                     value={settings[`${k}_angle`]}
                     onChange={(e) => update(`${k}_angle`, +e.target.value)}
                   />
@@ -1172,25 +1372,6 @@ function App() {
                     : percentage(selected.confidence)}
                 </b>
               </div>
-              <label className="edit-label">
-                Категория
-                <select
-                  value={selected.category}
-                  onChange={(e) =>
-                    setObjects((prev) =>
-                      prev.map((o) =>
-                        o.id === selected.id
-                          ? { ...o, category: e.target.value as Category }
-                          : o,
-                      ),
-                    )
-                  }
-                >
-                  {categories.map((c) => (
-                    <option key={c}>{c}</option>
-                  ))}
-                </select>
-              </label>
               <p className="muted small">Подтверждающие кадры</p>
               {selected.evidence.map((e) => (
                 <button
@@ -1215,7 +1396,7 @@ function App() {
                   setSelection("");
                 }}
               >
-                Удалить объект
+                Удалить из всей серии
               </button>
             </div>
           ) : (

@@ -17,7 +17,7 @@ EXTENSIONS = {".hif", ".heif", ".heic", ".jpg", ".jpeg", ".png"}
 
 
 def write_image(path, image):
-    Image.fromarray(image).save(path)
+    Image.fromarray(image).save(path, compress_level=1)
 
 
 def inspect(paths, directory, settings=None, progress=None):
@@ -26,6 +26,7 @@ def inspect(paths, directory, settings=None, progress=None):
     directory.mkdir(parents=True, exist_ok=True)
     frames, all_candidates = [], []
     combined_max = np.zeros((SIZE, SIZE, 3), dtype=np.uint8)
+    brightest = np.zeros((SIZE, SIZE), dtype=np.uint8)
     coverage_count = np.zeros((SIZE, SIZE), dtype=np.uint16)
     usable_count = np.zeros((SIZE, SIZE), dtype=np.uint16)
     paths = list(paths)
@@ -54,6 +55,8 @@ def inspect(paths, directory, settings=None, progress=None):
 
         # Keep a full decoded preview for inspection; never modify the input file.
         save("original", rgb)
+        scale = 160 / max(rgb.shape[:2])
+        save("thumbnail", cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), "jpg")
         info, matrix, edge = estimate(rgb, settings, path.name)
         frame.update(info)
         debug = rgb.copy()
@@ -67,6 +70,7 @@ def inspect(paths, directory, settings=None, progress=None):
             if marker is not None:
                 cv2.circle(debug, tuple(map(round, marker)), 32, tuple(bytes.fromhex(color[1:])), 6)
         save("boundary", debug, "jpg")
+        del debug
         save("edges", edge)
         if matrix is None:
             frame["candidate_count"] = 0
@@ -94,7 +98,9 @@ def inspect(paths, directory, settings=None, progress=None):
         coverage_count += (coverage & DISC)
         usable_count += usable
         # Pixelwise maximum of usable observations, retaining the RGB of the brightest observation.
-        brighter = usable & (aligned.max(axis=2) > combined_max.max(axis=2))
+        intensity = cv2.cvtColor(aligned, cv2.COLOR_RGB2HSV)[..., 2]
+        brighter = usable & (intensity > brightest)
+        brightest[brighter] = intensity[brighter]
         combined_max[brighter] = aligned[brighter]
 
     objects = merge(all_candidates)
@@ -102,7 +108,7 @@ def inspect(paths, directory, settings=None, progress=None):
     write_image(directory / "coverage.png", np.round(coverage_count / len(paths) * 255).astype(np.uint8))
     write_image(directory / "usable_coverage.png", np.round(usable_count / len(paths) * 255).astype(np.uint8))
     result = {
-        "version": 1, "coordinate_system": {"viewBox": [0, 0, 1000, 1000], "center": [500, 500], "radius": 480},
+        "version": 2, "coordinate_system": {"viewBox": [0, 0, 1000, 1000], "center": [500, 500], "radius": 480},
         "settings": settings.to_dict(), "frames": frames, "objects": objects,
         "images": {"combined": "combined.png", "coverage": "coverage.png", "usable": "usable_coverage.png"},
         "counts": {category: sum(item["category"] == category for item in objects) for category in CATEGORIES},
