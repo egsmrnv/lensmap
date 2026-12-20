@@ -6,7 +6,16 @@ export type Geometry = {
   points: XY[];
   radius?: number;
 };
+export type Motion = "glass" | "sensor" | "ambiguous" | "unknown" | "manual";
 export type Evidence = {
+  confidence?: number;
+  motion_links?: {
+    id: string;
+    frame: string;
+    space: "glass" | "sensor";
+    angle: number;
+    distance: number;
+  }[];
   frame: string;
   area_px?: number;
   native_support?: {
@@ -19,6 +28,7 @@ export type Evidence = {
   score: number | null;
 };
 export type Defect = {
+  motion?: Motion;
   id: string;
   category: Category;
   geometry: Geometry;
@@ -99,6 +109,7 @@ export type Frame = {
 };
 export type Result = {
   version: number;
+  reference_frame?: string;
   coordinate_system: { viewBox: number[]; center: number[]; radius: number };
   frames: Frame[];
   objects: Defect[];
@@ -113,6 +124,7 @@ export const labels: Record<Category, string> = {
   Point: "Точки",
 };
 export const stages: Record<string, string> = {
+  summary: "Итог на фото",
   original: "Кадр",
   boundary: "Граница и метки",
   edges: "Границы",
@@ -129,5 +141,5 @@ export const stages: Record<string, string> = {
   coverage: "Покрытие кадров",
   usable_coverage: "Зона анализа серии",
   map: "Карта",
-  reference: "Эталонная карта",
+  reference: "Сравнение · карта из проекта",
 };

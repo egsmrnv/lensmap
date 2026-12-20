@@ -1112,3 +1112,99 @@ small {
 .noise-filter {
   margin-top: 14px;
 }
+.reference-controls {
+  padding: 14px 12px 0;
+  font-size: 12px;
+  color: #9eafb9;
+}
+.reference-controls select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
+.edit-hint button {
+  padding: 6px;
+  font-size: 11px;
+}
+.edit-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 12px;
+  font-size: 11px;
+  color: #aacbd2;
+  background: #112126;
+}
+.motion-panel {
+  display: grid;
+  gap: 3px;
+  margin-top: 12px;
+  font-size: 12px;
+}
+.motion-panel div {
+  margin-bottom: 4px;
+  color: #c2ccd2;
+}
+.motion-panel button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  text-align: left;
+  font-size: 11px;
+}
+.motion-panel small {
+  color: #acb8c1;
+  font-size: 11px;
+  line-height: 1.4;
+  margin: 5px 0;
+}
+.canvas-area .lens-view.targeting {
+  cursor: crosshair;
+}
+.canvas-area .lens-view.pencil {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'%3E%3Cpath d='M2 24l2-7L19 2q1-1 2 0l3 3q1 1 0 2L9 22z' fill='%23ffc669' stroke='%23121720' stroke-width='1.6'/%3E%3Cpath d='M3 23l1-6 5 5zM16 5l5 5' fill='white' stroke='%23121720'/%3E%3C/svg%3E")
+      2 24,
+    crosshair;
+}
+.canvas-area .lens-view.eraser,
+.canvas-area .lens-view.eraser * {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Ccircle cx='9' cy='22' r='7' stroke='black' stroke-width='3' fill='none'/%3E%3Ccircle cx='9' cy='22' r='7' stroke='white' stroke-width='1.5' fill='none'/%3E%3Cpath d='M12 12L22 2l8 8-10 10h-4l-6-6z' stroke='%23131821' fill='%23ff8794'/%3E%3Cpath d='M15 10l8 8' stroke='white' stroke-width='2'/%3E%3C/svg%3E")
+      9 22,
+    crosshair;
+}
+
+.source-layers {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+  color: #c2ccd2;
+  font-size: 12px;
+}
+.source-layers label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.source-layers b {
+  margin-left: auto;
+}
+@media (max-width: 450px) {
+  .viewbar {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 4px;
+    padding: 0 8px 6px;
+  }
+  .viewbar .tabs {
+    height: 40px;
+  }
+  .tabs button {
+    padding: 8px 4px;
+  }
+}

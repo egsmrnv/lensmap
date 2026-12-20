@@ -335,6 +335,7 @@ def merge(candidates):
     merged = []
     cells = {}
     for item in sorted(candidates, key=lambda c: c["confidence"], reverse=True):
+        item["evidence"][0]["confidence"] = item["confidence"]
         frame = item["evidence"][0]["frame"]
         center = np.asarray(item["geometry"]["points"]).mean(axis=0)
         gx, gy = np.floor(center / 40).astype(int)
@@ -348,7 +349,8 @@ def merge(candidates):
             cells.setdefault((gx, gy), []).append(item)
         else:
             match["evidence"].extend(item["evidence"])
-            match["confidence"] = round(min(.96, match["confidence"] + .06), 3)
+            if item["category"] == "Line":
+                match["confidence"] = round(min(.96, match["confidence"] + .06), 3)
     for item in merged:
         first = item["evidence"][0]
         fingerprint = f'{first["frame"]}:{item["geometry"]}'

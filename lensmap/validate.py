@@ -46,6 +46,21 @@ def check_inspection(result, directory, paths):
         assert np.all(np.linalg.norm(points - [500, 500], axis=1) <= 480.5)
         assert item["evidence"] and 0 <= item["confidence"] <= 1
         assert all(e["frame"] in frame_ids for e in item["evidence"])
+    links = set()
+    for item in objects:
+        if item["category"] != "Point":
+            continue
+        spaces = set()
+        for evidence in item["evidence"]:
+            for link in evidence.get("motion_links", []):
+                space = link["space"]
+                assert space in ("glass", "sensor") and link["angle"] >= 12
+                assert evidence["frame"] != link["frame"]
+                assert (item["id"] == link["id"]) == (space == "glass")
+                spaces.add(space)
+                links.add((item["id"], evidence["frame"], link["id"], link["frame"], space))
+        assert item["motion"] == ("ambiguous" if len(spaces) > 1 else next(iter(spaces), "unknown"))
+    assert all((b, fb, a, fa, space) in links for a, fa, b, fb, space in links)
     with Image.open(directory / "map.png") as png:
         assert png.size == (2000, 2000) and png.mode == "RGBA"
         assert png.getpixel((0, 0))[3] == 0
@@ -110,6 +125,7 @@ def summarize(folder, paths, result, comparison, profile):
         "point_threshold": result["settings"]["point_threshold"],
         "reference_lines": comparison["reference_lines"],
         "candidate_counts": result["counts"],
+        "point_motion": Counter(o["motion"] for o in result["objects"] if o["category"] == "Point"),
         "usable_area_fraction": result["usable_area_fraction"],
         "review_frames": sum(f["quality"] == "review" for f in result["frames"]),
         "excluded_frames": sum(f["quality"] == "excluded" for f in result["frames"]),
@@ -144,6 +160,18 @@ def write_summary(directory, rows):
             f"{percent(row['diagnostic_support']['reference_length_near_line_response'])} |"
         )
     report.extend(["", "Полные метрики допусков 5, 10 и 20, все линейные кандидаты и покадровые данные сохранены в JSON. В SVG-сопоставлении бирюзовые линии — эталон, оранжевые — найденные линии."])
+    report.extend([
+        "", "## Движение точек", "",
+        "Количество объектов карты. Совпадение координат само по себе не доказывает происхождение точки.", "",
+        "| Серия | Профиль | Со стеклом | На месте в кадре | Противоречия | Мало данных | Кадров с сомнительной привязкой |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for row in rows:
+        counts = row["point_motion"]
+        report.append(
+            f"| {row['series']} | {row['profile']} | {counts.get('glass', 0)} | {counts.get('sensor', 0)} | "
+            f"{counts.get('ambiguous', 0)} | {counts.get('unknown', 0)} | {row['review_frames']} |"
+        )
     (directory / "summary.md").write_text("\n".join(report) + "\n", encoding="utf-8")
 
 

@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 import pillow_heif
 
 from .geometry import estimate
+from .motion import classify_motion
 from .detection import DISC, detect, merge
 from .settings import SIZE, CATEGORIES, Settings
 from .export import save_exports
@@ -113,6 +114,7 @@ def inspect(paths, directory, settings=None, progress=None):
         combined_max[brighter] = aligned[brighter]
 
     objects = merge(all_candidates)
+    classify_motion(objects, frames)
     write_image(directory / "combined.png", combined_max)
     write_image(directory / "coverage.png", np.round(coverage_count / len(paths) * 255).astype(np.uint8))
     write_image(directory / "usable_coverage.png", np.round(usable_count / len(paths) * 255).astype(np.uint8))
