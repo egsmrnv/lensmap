@@ -1,0 +1,250 @@
+"""Multi-scale local contrast, ridge and spot detection in registered images."""
+import hashlib
+
+import cv2
+import numpy as np
+from scipy.spatial import cKDTree
+from skimage.morphology import skeletonize
+
+from .settings import SIZE, RADIUS, CENTER, Settings
+
+YY, XX = np.ogrid[:SIZE, :SIZE]
+DISC = (XX - CENTER) ** 2 + (YY - CENTER) ** 2 <= (RADIUS - 5) ** 2
+
+
+def normalize(rgb, coverage, settings):
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    luminance = np.sqrt(gray / 255) * 255
+    smooth = cv2.GaussianBlur(gray, (0, 0), 8)
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    saturation = np.max(rgb, axis=2) >= settings.glare_threshold
+    # Also exclude broad, bright reflections surrounding clipped highlights.
+    # Strong chromatic highlights and bright bands indicate optical reflections.
+    chromatic_glint = (hsv[..., 1] > 125) & (hsv[..., 2] > 85)
+    glare = saturation | chromatic_glint | (smooth > settings.glare_threshold * .46)
+    glare = cv2.dilate(glare.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))) > 0
+    usable = DISC & coverage & ~glare & (smooth >= settings.min_signal)
+    background = cv2.GaussianBlur(luminance, (0, 0), 14)
+    fine = luminance - cv2.GaussianBlur(luminance, (0, 0), 1.2)
+    noise = cv2.GaussianBlur(np.abs(fine), (0, 0), 8)
+    # Suppress the steep edges of broad reflections, without removing faint single-frame features.
+    broad_gradient = cv2.magnitude(cv2.Sobel(background, cv2.CV_32F, 1, 0, ksize=3),
+                                   cv2.Sobel(background, cv2.CV_32F, 0, 1, ksize=3)) / 8
+    medium = cv2.GaussianBlur(luminance, (0, 0), 4)
+    medium_gradient = cv2.magnitude(cv2.Sobel(medium, cv2.CV_32F, 1, 0, ksize=3),
+                                    cv2.Sobel(medium, cv2.CV_32F, 0, 1, ksize=3)) / 8
+    denominator = 2.2 + 1.7 * noise + 1.2 * broad_gradient + .9 * medium_gradient
+    return luminance, background, denominator, usable, glare
+
+
+def response_maps(luminance, denominator, usable):
+    line = np.zeros_like(luminance)
+    point = np.zeros_like(luminance)
+    broad = np.zeros_like(luminance)
+    for sigma in (0.8, 1.4, 2.4, 3.8, 6.0):
+        smoothed = cv2.GaussianBlur(luminance, (0, 0), sigma)
+        xx = cv2.Sobel(smoothed, cv2.CV_32F, 2, 0, ksize=3) / 4 * sigma ** 2
+        yy = cv2.Sobel(smoothed, cv2.CV_32F, 0, 2, ksize=3) / 4 * sigma ** 2
+        xy = cv2.Sobel(smoothed, cv2.CV_32F, 1, 1, ksize=3) / 4 * sigma ** 2
+        root = np.sqrt((xx - yy) ** 2 + 4 * xy ** 2)
+        a, b = (xx + yy + root) / 2, (xx + yy - root) / 2
+        large = np.maximum(np.abs(a), np.abs(b))
+        small = np.minimum(np.abs(a), np.abs(b))
+        ridge = (large - small) * 3 / denominator
+        # Same-sign curvatures are a spot; a saddle isn't.
+        spots = np.where(a * b > 0, small, 0) * 4 / denominator
+        if sigma <= 2.4:
+            line = np.maximum(line, ridge)
+        if sigma <= 2.4:
+            point = np.maximum(point, spots)
+        if sigma >= 3.8:
+            broad = np.maximum(broad, spots)
+    # Oriented matched filters recover faint but coherent thin lines that an
+    # isolated Hessian response can miss. Require a local contrast observation
+    # at each retained pixel so the filter does not bridge invisible gaps.
+    local = np.abs(luminance - cv2.GaussianBlur(luminance, (0, 0), 2.2)) * 3 / denominator
+    coherent = np.zeros_like(line)
+    for length in (13, 25):
+        extent = length // 2 + 4
+        size = 2 * extent + 1
+        gy, gx = np.mgrid[-extent:extent+1, -extent:extent+1]
+        for theta in np.linspace(0, np.pi, 12, endpoint=False):
+            along = gx * np.cos(theta) + gy * np.sin(theta)
+            across = -gx * np.sin(theta) + gy * np.cos(theta)
+            window = np.exp(-.5 * (along / (length / 4)) ** 2) * (np.abs(along) <= length / 2)
+            central = window * np.exp(-.5 * (across / .65) ** 2)
+            flank = window * (np.exp(-.5 * ((across - 2.6) / .8) ** 2) +
+                              np.exp(-.5 * ((across + 2.6) / .8) ** 2))
+            kernel = (central / central.sum() - flank / flank.sum()).astype(np.float32)
+            contrast = np.abs(cv2.filter2D(luminance, cv2.CV_32F, kernel)) * 5 / denominator
+            coherent = np.maximum(coherent, contrast)
+    line = np.maximum(line, np.minimum(coherent, local * 2))
+    return [np.where(usable, response, 0).astype(np.float32) for response in (line, point, broad)]
+
+
+def paths_from_skeleton(mask):
+    skeleton = skeletonize(mask)
+    pixels = set(map(tuple, np.argwhere(skeleton)))
+    if not pixels:
+        return []
+    neighbors = {}
+    for y, x in pixels:
+        neighbors[y, x] = [(y + dy, x + dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                           if (dx or dy) and (y + dy, x + dx) in pixels
+                           and not (dx and dy and ((y + dy, x) in pixels or (y, x + dx) in pixels))]
+    visited = set()
+    paths = []
+    starts = sorted(pixels, key=lambda p: len(neighbors[p]) == 2)
+    for start in starts:
+        for second in neighbors[start]:
+            edge = frozenset((start, second))
+            if edge in visited:
+                continue
+            visited.add(edge)
+            path = [start, second]
+            while len(neighbors[path[-1]]) == 2:
+                choices = [p for p in neighbors[path[-1]] if p != path[-2]]
+                next_pixel = choices[0]
+                edge = frozenset((path[-1], next_pixel))
+                if edge in visited:
+                    break
+                visited.add(edge)
+                path.append(next_pixel)
+            paths.append(np.array([(x, y) for y, x in path], dtype=np.float32))
+    return paths
+
+
+def geometry(points, kind, radius=None):
+    result = {"type": kind, "points": np.round(np.asarray(points) * 1000 / SIZE, 3).tolist()}
+    if radius is not None:
+        result["radius"] = round(float(radius) * 1000 / SIZE, 3)
+    return result
+
+
+def candidate(category, points, kind, score, threshold, frame, quality, radius=None):
+    confidence = min(.89, .35 + .18 * max(0, score / threshold - 1))
+    if quality == "review":
+        confidence *= .72
+    return {
+        "category": category, "geometry": geometry(points, kind, radius),
+        "confidence": round(confidence, 3), "score": round(float(score), 3),
+        "evidence": [{"frame": frame, "geometry": geometry(points, kind, radius), "score": round(float(score), 3)}],
+        "source": "automatic",
+    }
+
+
+def detect(rgb, coverage, settings: Settings, frame, quality):
+    luminance, background, denominator, usable, glare = normalize(rgb, coverage, settings)
+    line, point, broad = response_maps(luminance, denominator, usable)
+    objects = []
+    line_binary = (line >= settings.line_threshold).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(line_binary)
+    used = np.zeros_like(line_binary)
+    for i in range(1, count):
+        x, y, w, h, area = stats[i]
+        if area < 9 or max(w, h) < 8 or area > 15000:
+            continue
+        component = labels[y:y+h, x:x+w] == i
+        for path in paths_from_skeleton(component):
+            if len(path) < 10:
+                continue
+            path += [x, y]
+            length = float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())
+            extent = float(np.linalg.norm(np.ptp(path, axis=0)))
+            if length < 11 or extent < 7 or length / max(extent, 1) > 2.6:
+                continue
+            # Broad regions and almost circular arcs often originate in reflections.
+            width = area / max(length, 1)
+            if width > 10:
+                continue
+            indices = path.astype(int)
+            score = float(np.percentile(line[indices[:, 1], indices[:, 0]], 75))
+            category = "Scratch" if length >= 46 else "Micro-scratch"
+            radial = np.linalg.norm(path - [CENTER, CENTER], axis=1)
+            # Arc following the barrel or an annular reflection is ambiguous.
+            annular = np.ptp(radial) < max(6, length * .28) and np.mean(radial) > RADIUS * .50
+            if width > 6.5 or annular:
+                category = "Uncertain"
+            simplified = cv2.approxPolyDP(path, .65, False).reshape(-1, 2)
+            objects.append(candidate(category, simplified, "polyline", score, settings.line_threshold, frame, quality))
+            cv2.polylines(used, [indices], False, 255, 5)
+    # Spot components: compact, scale-limited, excluding line evidence nearby.
+    for response, kind, threshold, min_area, max_area in (
+        (point, "Point", settings.point_threshold, 2, 100),
+        (broad, "Contamination", settings.point_threshold * 1.35, 35, 500),
+    ):
+        binary = ((response >= threshold) & (used == 0)).astype(np.uint8)
+        count, labels, stats, centers = cv2.connectedComponentsWithStats(binary)
+        for i in range(1, count):
+            x, y, w, h, area = stats[i]
+            if not min_area <= area <= max_area or max(w, h) / max(1, min(w, h)) > 2.8:
+                continue
+            component = labels[y:y+h, x:x+w] == i
+            score = float(response[y:y+h, x:x+w][component].max())
+            cx, cy = centers[i]
+            radius = max(1.3, np.sqrt(area / np.pi))
+            category = kind
+            objects.append(candidate(category, [(cx, cy)], "point", score, threshold, frame, quality, radius))
+            cv2.circle(used, (round(cx), round(cy)), round(radius + 3), 255, -1)
+    diagnostics = {
+        "normalized": np.clip(128 + (luminance - background) * 3, 0, 255).astype(np.uint8),
+        "glare": glare.astype(np.uint8) * 255,
+        "usable": usable.astype(np.uint8) * 255,
+        "lines": np.clip(line / settings.line_threshold * 100, 0, 255).astype(np.uint8),
+        "points": np.clip(point / settings.point_threshold * 100, 0, 255).astype(np.uint8),
+        "broad": np.clip(broad / settings.point_threshold * 100, 0, 255).astype(np.uint8),
+        "line_candidates": line_binary * 255,
+    }
+    return objects, diagnostics, usable
+
+
+def samples(geometry):
+    points = np.asarray(geometry["points"], dtype=float)
+    if len(points) <= 1:
+        return points
+    segments = []
+    for a, b in zip(points[:-1], points[1:]):
+        segments.append(np.linspace(a, b, max(2, int(np.linalg.norm(b - a)) + 1)))
+    return np.concatenate(segments)
+
+
+def same_feature(a, b):
+    ga, gb = a["geometry"], b["geometry"]
+    if ga["type"] != gb["type"]:
+        return False
+    pa, pb = samples(ga), samples(gb)
+    if ga["type"] == "point":
+        return np.linalg.norm(pa[0] - pb[0]) <= max(3, min(ga["radius"], gb["radius"]) + 1)
+    if np.linalg.norm(pa.mean(axis=0) - pb.mean(axis=0)) > 35:
+        return False
+    da, db = pa[-1] - pa[0], pb[-1] - pb[0]
+    if abs(np.dot(da, db)) < .78 * np.linalg.norm(da) * np.linalg.norm(db):
+        return False
+    # Both paths must overlap; do not join disconnected pieces or extend geometry.
+    return (np.mean(cKDTree(pb).query(pa)[0] < 4) >= .55 and
+            np.mean(cKDTree(pa).query(pb)[0] < 4) >= .55)
+
+
+def merge(candidates):
+    merged = []
+    cells = {}
+    for item in sorted(candidates, key=lambda c: c["confidence"], reverse=True):
+        frame = item["evidence"][0]["frame"]
+        center = np.asarray(item["geometry"]["points"]).mean(axis=0)
+        gx, gy = np.floor(center / 40).astype(int)
+        nearby = [obj for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                  for obj in cells.get((gx + dx, gy + dy), [])]
+        match = next((existing for existing in nearby
+                      if frame not in {e["frame"] for e in existing["evidence"]}
+                      and same_feature(existing, item)), None)
+        if match is None:
+            merged.append(item)
+            cells.setdefault((gx, gy), []).append(item)
+        else:
+            match["evidence"].extend(item["evidence"])
+            match["confidence"] = round(min(.96, match["confidence"] + .06), 3)
+    for item in merged:
+        first = item["evidence"][0]
+        fingerprint = f'{first["frame"]}:{item["geometry"]}'
+        item["id"] = "D-" + hashlib.sha256(fingerprint.encode()).hexdigest()[:14]
+    return merged

@@ -1,0 +1,159 @@
+"""Loopback-only HTTP interface for local processing and artifacts."""
+import json
+import shutil
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Lock
+
+from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .pipeline import EXTENSIONS, inspect
+from .settings import Settings
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNS = ROOT / "runs" / "web"
+RUNS.mkdir(parents=True, exist_ok=True)
+app = FastAPI(title="LensMap")
+executor = ThreadPoolExecutor(max_workers=1)
+lock = Lock()
+jobs = {}
+
+
+def samples():
+    return {p.name: p for p in sorted(ROOT.glob("made*/Sigma*")) if p.is_dir()}
+
+
+def parse_settings(raw):
+    try:
+        return Settings(**json.loads(raw))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def run_path(job_id):
+    if not (len(job_id) == 32 and all(c in "0123456789abcdef" for c in job_id)):
+        raise HTTPException(404, "Unknown inspection")
+    path = RUNS / job_id
+    if not path.is_dir():
+        raise HTTPException(404, "Unknown inspection")
+    return path
+
+
+def create_job(paths, settings, title, reference=None):
+    job_id = uuid.uuid4().hex
+    directory = RUNS / job_id
+    input_dir = directory / "input"
+    input_dir.mkdir(parents=True)
+    for path in paths:
+        shutil.copy2(path, input_dir / path.name)
+    (directory / "title.txt").write_text(title, encoding="utf-8")
+    if reference and reference.is_file():
+        shutil.copy2(reference, directory / "reference.png")
+    with lock:
+        jobs[job_id] = {"state": "queued", "done": 0, "total": len(paths), "name": title}
+
+    def update(index, total, filename):
+        with lock:
+            jobs[job_id].update(state="running", done=index, total=total, filename=filename)
+
+    def work():
+        try:
+            result = inspect(sorted(input_dir.iterdir()), directory / "artifacts", settings, update)
+            if (directory / "reference.png").is_file():
+                from .export import save_exports
+                shutil.copy2(directory / "reference.png", directory / "artifacts" / "reference.png")
+                result["images"]["reference"] = "reference.png"
+                save_exports(result, directory / "artifacts")
+            with lock:
+                jobs[job_id].update(state="complete", done=len(paths))
+        except Exception as exc:
+            with lock:
+                jobs[job_id].update(state="failed", error=str(exc))
+
+    executor.submit(work)
+    return {"id": job_id}
+
+
+@app.get("/api/samples")
+def get_samples():
+    return [{"name": name, "count": sum(p.suffix.lower() in EXTENSIONS and p.stem != "scratch-map" for p in folder.iterdir())}
+            for name, folder in samples().items()]
+
+
+@app.get("/api/runs")
+def list_runs():
+    result = []
+    for p in RUNS.iterdir():
+        if (p / "artifacts" / "analysis.json").is_file():
+            result.append({"id": p.name, "name": (p / "title.txt").read_text(), "time": p.stat().st_mtime})
+    return sorted(result, key=lambda row: row["time"], reverse=True)
+
+
+@app.post("/api/sample")
+def analyze_sample(name: str = Form(...), settings: str = Form("{}")):
+    folder = samples().get(name)
+    if not folder:
+        raise HTTPException(404, "Unknown sample")
+    return create_job([p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.stem != "scratch-map"],
+                      parse_settings(settings), name, folder / "scratch-map.png")
+
+
+@app.post("/api/upload")
+def upload(files: list[UploadFile], settings: str = Form("{}")):
+    import tempfile
+    parsed = parse_settings(settings)
+    if not files:
+        raise HTTPException(422, "Select at least one photograph")
+    with tempfile.TemporaryDirectory() as temp:
+        paths = []
+        for file in files:
+            name = Path(file.filename or "").name
+            if Path(name).suffix.lower() not in EXTENSIONS or name in {p.name for p in paths}:
+                raise HTTPException(422, f"Unsupported or duplicated filename: {name}")
+            path = Path(temp) / name
+            with path.open("wb") as target:
+                shutil.copyfileobj(file.file, target)
+            paths.append(path)
+        return create_job(paths, parsed, paths[0].stem if len(paths) == 1 else f"Series ({len(paths)} photos)")
+
+
+@app.post("/api/runs/{job_id}/reanalyze")
+def reanalyze(job_id: str, settings: str = Form(...)):
+    directory = run_path(job_id)
+    return create_job(list((directory / "input").iterdir()), parse_settings(settings), (directory / "title.txt").read_text(), directory / "reference.png")
+
+
+@app.get("/api/runs/{job_id}")
+def status(job_id: str):
+    path = run_path(job_id)
+    with lock:
+        if job_id in jobs:
+            return jobs[job_id].copy()
+    if (path / "artifacts" / "analysis.json").is_file():
+        return {"state": "complete", "name": (path / "title.txt").read_text()}
+    return {"state": "failed", "error": "Analysis was interrupted"}
+
+
+@app.get("/api/runs/{job_id}/result")
+def result(job_id: str):
+    path = run_path(job_id) / "artifacts" / "analysis.json"
+    if not path.is_file():
+        raise HTTPException(404, "Analysis not complete")
+    return FileResponse(path, media_type="application/json")
+
+
+@app.get("/api/runs/{job_id}/artifact/{relative:path}")
+def artifact(job_id: str, relative: str):
+    base = run_path(job_id) / "artifacts"
+    path = (base / relative).resolve()
+    if not path.is_relative_to(base.resolve()) or not path.is_file():
+        raise HTTPException(404, "Artifact missing")
+    return FileResponse(path)
+
+
+DIST = ROOT / "frontend" / "dist"
+if DIST.is_dir():
+    app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")

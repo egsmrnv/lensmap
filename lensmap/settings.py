@@ -1,0 +1,43 @@
+from dataclasses import asdict, dataclass, field
+
+CATEGORIES = ["Scratch", "Micro-scratch", "Point", "Contamination", "Uncertain"]
+COLORS = dict(zip(CATEGORIES, ["#ef4444", "#f59e0b", "#22d3ee", "#a855f7", "#9ca3af"]))
+SIZE = 1600
+CENTER = SIZE / 2
+RADIUS = SIZE * 0.48
+
+
+@dataclass
+class Settings:
+    line_threshold: float = 5.0
+    point_threshold: float = 6.0
+    orange_color: str = "#e84032"
+    blue_color: str = "#329cb9"
+    orange_angle: float = 0
+    blue_angle: float = 180
+    marker_hue_tolerance: float = 30
+    radius_ratio: float = 0.72
+    glare_threshold: int = 205
+    min_signal: float = 2.0
+    colors: dict = field(default_factory=lambda: COLORS.copy())
+    overrides: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        for name in ("line_threshold", "point_threshold"):
+            if not 1 <= getattr(self, name) <= 30:
+                raise ValueError(f"{name} must be between 1 and 30")
+        if not 0.35 <= self.radius_ratio <= 0.98:
+            raise ValueError("radius_ratio must be between 0.35 and 0.98")
+        if not 5 <= self.marker_hue_tolerance <= 70:
+            raise ValueError("marker_hue_tolerance must be between 5 and 70")
+        if not 100 <= self.glare_threshold <= 255 or not 0 <= self.min_signal <= 40:
+            raise ValueError("Invalid glare or minimum signal")
+        for color in (self.orange_color, self.blue_color, *self.colors.values()):
+            if len(color) != 7 or color[0] != "#":
+                raise ValueError("Colors must be #RRGGBB")
+            int(color[1:], 16)
+        if set(self.colors) != set(CATEGORIES):
+            raise ValueError("All categories require colors")
+
+    def to_dict(self):
+        return asdict(self)
