@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000" viewBox="0 0 1000 1000">
+  <title>Front lens element scratch map</title>
+  <desc>Conservative trace based on DSC00161–DSC00168. Orientation: orange at 12 o'clock, blue at 6 o'clock. Registration is approximate; omitted regions do not establish absence of damage.</desc>
+  <circle id="lens-outline" cx="500" cy="500" r="480" fill="none" stroke="#ffffff" stroke-width="2"/>
+  <g id="scratches" fill="none" stroke="#ff0000" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+    <path id="scratch-001" d="M 735.80 571.70 L 742.40 572.00 L 749.60 572.48 L 757.40 572.90 L 762.80 572.60 L 766.40 572.00"/>
+  </g>
+</svg>

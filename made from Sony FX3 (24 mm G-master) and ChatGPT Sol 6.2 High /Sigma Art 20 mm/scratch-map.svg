@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000" viewBox="0 0 1000 1000">
+  <circle id="lens-outline" cx="500" cy="500" r="480" fill="none" stroke="#ffffff" stroke-width="2"/>
+  <g id="scratches" fill="none" stroke="#ff0000" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+    <path id="scratch-01" d="M 350.16 540.08 L 338.19 559.64"/>
+    <path id="scratch-02" d="M 252.55 611.02 L 261.71 606.03 L 281.67 591.35"/>
+    <path id="scratch-03" d="M 316.11 461.93 L 313.01 476.06"/>
+    <path id="scratch-04" d="M 492.61 565.65 L 499.66 580.19"/>
+    <path id="scratch-05" d="M 447.87 661.38 L 446.65 677.16"/>
+    <path id="scratch-06" d="M 439.75 607.54 L 440.12 616.33"/>
+    <path id="scratch-07" d="M 603.78 292.95 L 604.16 296.68 L 602.76 305.38"/>
+    <path id="scratch-08" d="M 673.56 270.02 L 671.64 275.97 L 669.74 287.05"/>
+    <path id="scratch-09" d="M 657.96 495.85 L 661.19 492.63 L 663.46 488.60 L 669.92 485.87"/>
+    <path id="scratch-10" d="M 695.24 471.25 L 710.42 486.32"/>
+    <path id="scratch-11" d="M 349.12 624.01 L 354.00 627.95 L 358.39 628.38 L 361.51 630.50"/>
+    <path id="scratch-12" d="M 377.22 658.04 L 384.73 669.17"/>
+    <path id="scratch-13" d="M 405.00 692.14 L 408.66 703.14"/>
+  </g>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000" viewBox="0 0 1000 1000">
+  <title>Front lens element scratch map</title>
+  <desc>DSC00209–DSC00215. No scratch could be reliably distinguished from optical reflections and contamination in the usable regions. This empty map does not establish an undamaged surface.</desc>
+  <circle id="lens-outline" cx="500" cy="500" r="480" fill="none" stroke="#ffffff" stroke-width="2"/>
+  <g id="scratches" fill="none" stroke="#ff0000" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
