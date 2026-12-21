@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LensMap · Независимая разметка</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #080b0e;
+      color: #d5e0e6;
+      font: 14px/1.45 system-ui;
+      display: grid;
+      grid-template-columns: 1fr 330px;
+      height: 100dvh;
+    }
+    main {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+    }
+    svg {
+      width: min(100%, calc(100dvh - 108px));
+      aspect-ratio: 1;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    aside {
+      padding: 20px;
+      background: #161d23;
+      overflow: auto;
+    }
+    nav,
+    section {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin: 8px 0;
+    }
+    h1 {
+      font-size: 20px;
+      margin: 0;
+    }
+    p,
+    small {
+      color: #b9c8d2;
+    }
+    input[type="range"] {
+      width: min(440px, 56vw);
+    }
+    button,
+    .load,
+    select {
+      font: inherit;
+      background: #22313c;
+      color: #dfedf3;
+      border: 1px solid #425561;
+      border-radius: 6px;
+      cursor: pointer;
+      padding: 6px 10px;
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    #save {
+      background: #91e3dd;
+      color: #102129;
+      font-weight: 650;
+    }
+    #msg {
+      color: #ffc67c;
+    }
+    #lines div {
+      display: flex;
+      gap: 6px;
+      margin: 5px 0;
+    }
+    select {
+      max-width: 140px;
+    }
+    @media (max-width: 760px) {
+      body {
+        display: block;
+      }
+      main {
+        padding: 6px;
+      }
+      aside {
+        overflow: visible;
+      }
+    }
+  </style>
+  <main>
+    <strong id="frame"></strong>
+    <svg id="stage" viewBox="0 0 1000 1000">
+      <defs>
+        <clipPath id="glass"><circle cx="500" cy="500" r="480" /></clipPath>
+      </defs>
+      <g clip-path="url(#glass)"><image id="photo" /></g>
+      <g id="marks" fill="none" stroke-width="2"></g>
+    </svg>
+    <nav>
+      <button id="prev" aria-label="Предыдущий кадр">←</button
+      ><input
+        type="range"
+        min="0"
+        value="0"
+        id="number"
+        aria-label="Выбранный кадр"
+      /><button id="next" aria-label="Следующий кадр">→</button>
+    </nav>
+  </main>
+  <aside>
+    <h1>Независимая разметка</h1>
+    <small id="file"></small>
+    <p>
+      Просмотрите весь круг по участкам, меняя ракурс стрелками. Клик ставит
+      вершину, Enter завершает линию. Обведите видимый след один раз. Проверьте
+      его на других кадрах или при другом свете.
+    </p>
+    <section>
+      <button id="fit">Весь круг</button><button id="zoom">Увеличить</button
+      ><label><input id="visible" type="checkbox" checked /> Мои линии</label>
+    </section>
+    <small
+      >Колесо меняет масштаб. Перетаскивание сдвигает кадр. Жёлтые линии требуют
+      решения, бирюзовые войдут в эталон.</small
+    >
+    <section>
+      <button id="add">Завершить</button
+      ><button id="back">Убрать вершину</button>
+    </section>
+    <div id="lines"></div>
+    <p id="msg" role="status"></p>
+    <label
+      ><input id="complete" type="checkbox" /> Проверена вся поверхность, все
+      спорные следы разобраны</label
+    >
+    <section>
+      <button id="save">Скачать черновик</button
+      ><label class="load"
+        >Загрузить JSON<input id="load" type="file" accept=".json" hidden
+      /></label>
+    </section>
+    <small
+      >Сохраняйте JSON перед закрытием. Для оценки нужны все царапины, включая
+      пропуски алгоритма. Если участок нельзя проверить, оставьте
+      черновик.</small
+    >
+  </aside>
+  <script>
+    const data = /*DATA*/ null;
+    const get = (id) => document.getElementById(id);
+    const svg = get("stage"),
+      photo = get("photo"),
+      slider = get("number");
+    get("file").textContent = data.file;
+    let records = [],
+      draft = [],
+      view = [0, 0, 1000],
+      drag = null;
+    slider.max = data.frames.length - 1;
+    function show(i) {
+      if (!data.frames.length) {
+        get("frame").textContent = "Сначала задайте метку и пересчитайте видео";
+        get("complete").disabled = true;
+        return;
+      }
+      slider.value = i;
+      i = +slider.value;
+      const [frame, [[a, b, c], [d, e, f]]] = data.registration[i];
+      const [seconds, path, w, h, status] = data.frames[i];
+      get("frame").textContent =
+        "Кадр " +
+        frame +
+        " · " +
+        seconds.toFixed(2) +
+        " с · " +
+        (i + 1) +
+        " / " +
+        data.frames.length +
+        (status === "interpolated" ? " · угол восстановлен" : "");
+      photo.setAttribute("width", w);
+      photo.setAttribute("height", h);
+      photo.setAttribute(
+        "transform",
+        "matrix(" + [a, d, b, e, c, f].map((v) => v / 1.6).join(" ") + ")",
+      );
+      photo.setAttribute("href", path);
+      get("prev").disabled = !i;
+      get("next").disabled = i === data.frames.length - 1;
+    }
+    photo.onerror = () => {
+      get("msg").dataset.failed = "1";
+      state();
+    };
+    slider.oninput = () => show(slider.value);
+    get("prev").onclick = () => show(+slider.value - 1);
+    get("next").onclick = () => show(+slider.value + 1);
+    function state() {
+      const pending = records.filter((r) => r.kind === "pending").length;
+      get("add").disabled = draft.length < 2;
+      get("back").disabled = !draft.length;
+      get("save").disabled = !!draft.length;
+      get("complete").disabled =
+        !!pending ||
+        !!draft.length ||
+        !data.frames.length ||
+        !!get("msg").dataset.failed;
+      if (get("complete").disabled) get("complete").checked = false;
+      get("save").textContent = get("complete").checked
+        ? "Скачать truth.json"
+        : "Скачать черновик";
+      get("msg").textContent = get("msg").dataset.failed
+        ? "Не удалось открыть оригинал. Проверьте папки кадров."
+        : "Царапин " +
+          records.filter((r) => r.kind === "line").length +
+          " · спорных " +
+          pending +
+          (draft.length ? " · завершите линию" : "");
+    }
+    function draw() {
+      const marks = get("marks");
+      marks.replaceChildren();
+      function element(tag, attrs) {
+        const el = document.createElementNS(svg.namespaceURI, tag);
+        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+        marks.append(el);
+      }
+      for (const r of [
+        ...(get("visible").checked ? records : []),
+        { points: draft, kind: "draft" },
+      ]) {
+        if (r.kind === "reject" || !r.points.length) continue;
+        const color = r.kind === "line" ? "#67e8da" : "#ffc25a";
+        element("polyline", {
+          points: r.points.map((p) => p.join(",")).join(" "),
+          stroke: color,
+          "vector-effect": "non-scaling-stroke",
+        });
+        if (r.kind === "draft")
+          for (const [cx, cy] of r.points)
+            element("circle", { cx, cy, r: view[2] / 240, fill: color });
+      }
+    }
+    function render() {
+      get("complete").checked = false;
+      get("lines").replaceChildren();
+      records.forEach((r, i) => {
+        const row = document.createElement("div"),
+          source = document.createElement("button"),
+          kind = document.createElement("select"),
+          remove = document.createElement("button");
+        source.textContent = "№" + (i + 1) + " · " + r.frame;
+        source.onclick = () => {
+          show(data.registration.findIndex(([index]) => index === r.frame));
+          const [x, y] = r.points[0];
+          setView(x - 125, y - 125, 250);
+        };
+        for (const [k, v] of Object.entries({
+          pending: "Спорно",
+          line: "Царапина",
+          reject: "Исключить",
+        }))
+          kind.add(new Option(v, k));
+        kind.value = r.kind;
+        kind.onchange = () => {
+          r.kind = kind.value;
+          render();
+        };
+        remove.textContent = "×";
+        remove.title = "Удалить";
+        remove.onclick = () => {
+          records.splice(i, 1);
+          render();
+        };
+        row.append(source, kind, remove);
+        get("lines").append(row);
+      });
+      draw();
+      state();
+    }
+    function point(e) {
+      const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+        svg.getScreenCTM().inverse(),
+      );
+      return [p.x, p.y];
+    }
+    function setView(x, y, s) {
+      const clamp = (v) => Math.max(0, Math.min(1000 - s, v));
+      view = [clamp(x), clamp(y), s];
+      svg.setAttribute("viewBox", view.join(" ") + " " + s);
+      draw();
+    }
+    function zoom(x, y, k) {
+      const [a, b, s] = view,
+        n = Math.max(50, Math.min(1000, s * k));
+      setView(x - ((x - a) * n) / s, y - ((y - b) * n) / s, n);
+    }
+    get("fit").onclick = () => setView(0, 0, 1000);
+    get("zoom").onclick = () =>
+      zoom(view[0] + view[2] / 2, view[1] + view[2] / 2, 0.5);
+    svg.onwheel = (e) => {
+      e.preventDefault();
+      zoom(...point(e), e.deltaY > 0 ? 1.2 : 1 / 1.2);
+    };
+    svg.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      svg.setPointerCapture(e.pointerId);
+      drag = { x: e.clientX, y: e.clientY, view, moved: false };
+    };
+    svg.onpointermove = (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x,
+        dy = e.clientY - drag.y;
+      if (Math.hypot(dx, dy) < 4 && !drag.moved) return;
+      drag.moved = true;
+      const [a, b, s] = drag.view,
+        k = s / svg.clientWidth;
+      setView(a - k * dx, b - k * dy, s);
+    };
+    svg.onpointercancel = () => (drag = null);
+    svg.onpointerup = (e) => {
+      if (drag && !drag.moved && data.frames.length) {
+        const [x, y] = point(e);
+        if (Math.hypot(x - 500, y - 500) <= 480) {
+          if (!draft.length) draftFrame = data.registration[+slider.value][0];
+          draft.push([+x.toFixed(2), +y.toFixed(2)]);
+          draw();
+          state();
+        }
+      }
+      drag = null;
+    };
+    let draftFrame;
+    get("add").onclick = () => {
+      if (!draft.some((p) => p[0] !== draft[0][0] || p[1] !== draft[0][1]))
+        return;
+      records.push({ kind: "pending", frame: draftFrame, points: draft });
+      draft = [];
+      render();
+    };
+    get("back").onclick = () => {
+      draft.pop();
+      draw();
+      state();
+    };
+    get("visible").onchange = draw;
+    get("complete").onchange = state;
+    document.onkeydown = (e) => {
+      if (e.target.matches("input,select,button") && e.key === "Enter") return;
+      if (e.target.matches("select,input[type=range]")) return;
+      if (e.key === "Enter") get("add").click();
+      if (e.key === "ArrowRight") get("next").click();
+      if (e.key === "ArrowLeft") get("prev").click();
+    };
+    get("save").onclick = () => {
+      const complete = get("complete").checked;
+      const json = {
+        file: data.file,
+        registration: data.registration,
+        complete,
+        records,
+        lines: records.filter((r) => r.kind === "line").map((r) => r.points),
+      };
+      const a = document.createElement("a");
+      a.download = complete ? "truth.json" : "draft.json";
+      a.href = URL.createObjectURL(
+        new Blob([JSON.stringify(json, null, 2)], { type: "application/json" }),
+      );
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    get("load").onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const d = JSON.parse(await f.text());
+        if (
+          d.file !== data.file ||
+          JSON.stringify(d.registration) !==
+            JSON.stringify(data.registration) ||
+          !Array.isArray(d.records) ||
+          !d.records.every(
+            (r) =>
+              ["line", "reject", "pending"].includes(r.kind) &&
+              data.registration.some(([n]) => n === r.frame) &&
+              r.points.length >= 2 &&
+              r.points.every(
+                (p) =>
+                  p.length === 2 &&
+                  p.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000),
+              ),
+          )
+        )
+          throw Error();
+        if (
+          (records.length || draft.length) &&
+          !confirm("Заменить текущую разметку?")
+        )
+          return;
+        records = d.records;
+        draft = [];
+        render();
+      } catch {
+        alert("Проверьте файл разметки, кадры и геометрию.");
+      } finally {
+        e.target.value = "";
+      }
+    };
+    show(0);
+    render();
+  </script>
+</html>

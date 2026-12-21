@@ -1331,3 +1331,10 @@ small {
   padding: 8px 0;
   color: var(--accent);
 }
+.video-report a {
+  color: #9cdee5;
+}
+.slider small {
+  font-size: 11px;
+  line-height: 1.4;
+}

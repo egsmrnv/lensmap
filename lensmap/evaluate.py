@@ -9,6 +9,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 
 from .detection import samples
+from .label import registration
 
 
 def evaluate(objects, truth, tolerance=5):
@@ -55,6 +56,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     result = json.loads(args.analysis.read_text())
     truth = json.loads(args.truth.read_text())
+    if truth.get("complete", True) is not True or any(
+        r["kind"] == "pending" for r in truth.get("records", [])
+    ):
+        parser.error("Разметка ещё не завершена. Проверьте спорные линии и весь круг.")
+    if "registration" in truth and truth["registration"] != registration(result):
+        parser.error("Кадры или геометрия изменились. Проверьте совмещение эталона.")
     if truth["file"] != result["video"]["file"]:
         parser.error("Разметка относится к другому видео")
     print(

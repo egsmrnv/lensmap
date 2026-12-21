@@ -59,6 +59,7 @@ export type Settings = {
   glare_threshold: number;
   min_signal: number;
   video_frames: number;
+  video_marker: string;
   filter_point_noise: boolean;
   colors: Record<Category, string>;
   overrides: Record<string, Override>;
@@ -76,6 +77,7 @@ export const defaults: Settings = {
   glare_threshold: 205,
   min_signal: 0,
   video_frames: 40,
+  video_marker: "",
   filter_point_noise: true,
   overrides: {},
   colors: {

@@ -2,6 +2,7 @@
 !requirements.txt
 !lensmap/
 !lensmap/*.py
+!lensmap/reference.html
 !frontend/
 !frontend/src/
 !frontend/src/**

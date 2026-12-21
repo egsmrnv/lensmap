@@ -16,7 +16,9 @@ class Sigma14Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         root = Path(__file__).resolve().parents[1]
-        cls.photo = next(root.glob("made*/Sigma Art 14 mm/DSC00135.HIF"))
+        cls.photo = next(root.glob("made*/Sigma Art 14 mm/DSC00135.HIF"), None)
+        if cls.photo is None:
+            raise unittest.SkipTest("DSC00135.HIF is not distributed with the portable bundle")
         with tempfile.TemporaryDirectory() as directory:
             result = inspect([cls.photo], directory)
         inverse = cv2.invertAffineTransform(np.array(result["frames"][0]["matrix"]))

@@ -22,10 +22,19 @@ class Settings:
     min_signal: float = 0.0
     filter_point_noise: bool = True
     video_frames: int = 40
+    video_marker: str = ""
     colors: dict = field(default_factory=lambda: COLORS.copy())
     overrides: dict = field(default_factory=dict)
 
     def __post_init__(self):
+        if self.video_marker:
+            if (
+                not isinstance(self.video_marker, str)
+                or not self.video_marker.startswith("video-")
+                or not self.video_marker[6:].isdigit()
+                or "marker2" not in self.overrides.get(self.video_marker, {})
+            ):
+                raise ValueError("Укажите образец метки на кадре видео")
         if type(self.video_frames) is not int or not 4 <= self.video_frames <= 120:
             raise ValueError("video_frames must be between 4 and 120")
         if not isinstance(self.filter_point_noise, bool):

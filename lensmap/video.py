@@ -12,6 +12,7 @@ from scipy.spatial import cKDTree
 from .detection import DISC, candidate, line_components, merge, point_support
 from .export import save_exports
 from .geometry import angle_difference
+from .label import write_reference
 from .motion import classify_motion
 from .settings import SIZE, Settings
 from .tracking import capture, decode, register, select_frames
@@ -269,6 +270,7 @@ def inspect_video(path, directory, settings=None, progress=None):
         "coordinate_system": {"viewBox": [0, 0, 1000, 1000], "center": [500, 500], "radius": 480},
         "counts": {c: sum(o["category"] == c for o in objects) for c in ("Line", "Point")},
     }
+    write_reference(result, directory)
     save_exports(result, directory, map_objects=[o for o in objects if o["motion"] == "glass"])
     (directory / "settings.json").write_text(json.dumps(settings.to_dict(), indent=2))
     return result

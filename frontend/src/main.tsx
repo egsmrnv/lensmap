@@ -36,7 +36,7 @@ type Job = {
   error?: string;
   name?: string;
 };
-type PickTool = "center" | "radius" | "marker1" | "marker2";
+type PickTool = "center" | "radius" | "marker1" | "marker2" | "sample";
 type Tool = PickTool | "erase" | "pan" | "point" | "polyline";
 const percentage = (n: number | undefined) =>
   n === undefined ? "—" : Math.round(n * 100) + "%";
@@ -215,6 +215,32 @@ function App() {
   );
   const fileInput = useRef<HTMLInputElement>(null);
   const video = result?.video;
+  const span = useMemo(() => {
+    if (!video) return 0;
+    let low = Infinity,
+      high = -Infinity;
+    for (const frame of video.trajectory) {
+      const a = frame.rotation ?? 0;
+      low = Math.min(low, a);
+      high = Math.max(high, a);
+    }
+    return high - low;
+  }, [video]);
+  const intensity = (value: number) =>
+    video
+      ? "+" + (value * 2).toLocaleString("ru-RU", { maximumFractionDigits: 2 })
+      : value.toLocaleString("ru-RU") + " б.";
+  function withoutSample() {
+    const next = { ...settings.overrides };
+    const name = settings.video_marker;
+    if (name && next[name]) {
+      const key = { ...next[name] };
+      delete key.marker2;
+      if (Object.keys(key).length) next[name] = key;
+      else delete next[name];
+    }
+    return next;
+  }
   const [onlyMoving, setOnlyMoving] = useState(true);
   const [eraseType, setEraseType] = useState<Category | "all">("all");
   const frame =
@@ -321,7 +347,11 @@ function App() {
   const pointArea = observation?.area_px;
   const support = observation?.native_support;
   const count = { Line: 0, Point: 0 };
-  for (const o of scoped) count[o.category]++;
+  let lineObservations = 0;
+  for (const o of scoped) {
+    count[o.category]++;
+    if (o.category === "Line") lineObservations += o.evidence.length;
+  }
   const motionCounts = {
     glass: 0,
     sensor: 0,
@@ -475,7 +505,9 @@ function App() {
     form.append(
       "settings",
       JSON.stringify(
-        path.includes("/reanalyze") ? settings : { ...settings, overrides: {} },
+        path.includes("/reanalyze")
+          ? settings
+          : { ...settings, overrides: {}, video_marker: "" },
       ),
     );
     try {
@@ -646,7 +678,8 @@ function App() {
     tool === "center" ||
     tool === "radius" ||
     tool === "marker1" ||
-    tool === "marker2";
+    tool === "marker2" ||
+    tool === "sample";
   const erasing = (shift || tool === "erase") && canDraw && overlay;
   useEffect(() => {
     function keyDown(e: KeyboardEvent) {
@@ -807,6 +840,17 @@ function App() {
         (radius <= 10 || radius > Math.max(frame.width, frame.height))
       )
         return;
+      if (video && tool === "sample") {
+        const key = { ...override, marker2: [x, y] as XY };
+        delete key.rotation;
+        setSettings({
+          ...settings,
+          video_marker: frame.name,
+          overrides: { ...withoutSample(), [frame.name]: key },
+        });
+        setTool("pan");
+        return;
+      }
       const change =
         tool === "center"
           ? { cx: x, cy: y }
@@ -1180,7 +1224,14 @@ function App() {
                 onClick={() => {
                   const next = { ...settings.overrides };
                   delete next[frame.name];
-                  update("overrides", next);
+                  setSettings({
+                    ...settings,
+                    overrides: next,
+                    video_marker:
+                      settings.video_marker === frame.name
+                        ? ""
+                        : settings.video_marker,
+                  });
                 }}
               >
                 Сбросить коррекцию
@@ -1478,11 +1529,41 @@ function App() {
                         />
                       )}
                       {video && i === 3
-                        ? "Метка"
+                        ? settings.video_marker === frame.name
+                          ? "Сместить образец"
+                          : "Поправить здесь"
                         : ["Центр", "Край", "Метка 1", "Метка 2"][i]}
                       {i >= 2 && !markers[i - 2] ? " ?" : ""}
                     </button>
                   ),
+              )}
+              {video && (
+                <>
+                  <button
+                    className={tool === "sample" ? "active" : ""}
+                    onClick={() => {
+                      setGuides(true);
+                      setTool(tool === "sample" ? "pan" : "sample");
+                      setDraft([]);
+                    }}
+                  >
+                    Метка для всего видео
+                  </button>
+                  {settings.video_marker && (
+                    <button
+                      title="Убрать образец и вернуться к поиску по цвету"
+                      onClick={() =>
+                        setSettings({
+                          ...settings,
+                          overrides: withoutSample(),
+                          video_marker: "",
+                        })
+                      }
+                    >
+                      Убрать образец №{Number(settings.video_marker.slice(6))} ×
+                    </button>
+                  )}
+                </>
               )}
               {geometryChanged && (
                 <button
@@ -1496,13 +1577,19 @@ function App() {
                 </button>
               )}
               <small>
-                {picking
-                  ? "Укажите положение на снимке"
-                  : dirty
-                    ? showingPreview
-                      ? "Предпросмотр кадра"
-                      : "Исходная разметка"
-                    : "Для исправления выберите инструмент"}
+                {tool === "sample"
+                  ? "Щёлкните внутри метки на оправе, затем пересчитайте видео"
+                  : video && tool === "marker2"
+                    ? settings.video_marker === frame.name
+                      ? "Сдвиг изменит образец для всего видео"
+                      : "Укажите ту же метку для поправки угла рядом с этим кадром"
+                    : picking
+                      ? "Укажите положение на снимке"
+                      : dirty
+                        ? showingPreview
+                          ? "Предпросмотр кадра"
+                          : "Исходная разметка"
+                        : "Для исправления выберите инструмент"}
               </small>
             </div>
           )}
@@ -1811,6 +1898,13 @@ function App() {
                   {video.selected} из {video.decoded} кадров в анализе ·{" "}
                   {video.tracking.tracked ?? 0} с автотрекингом
                 </p>
+                {!perFrame && count.Line > 0 && (
+                  <p>
+                    Линий на карте — {count.Line}. Наблюдений этих линий —{" "}
+                    {lineObservations}. Один след может разбиться на несколько
+                    линий. Нажмите на линию, чтобы сравнить кадры.
+                  </p>
+                )}
                 {stage === "usable_coverage" ? (
                   <p>
                     Чем светлее бирюзовый, тем больше ракурсов. Жёлтый — мало
@@ -1823,6 +1917,13 @@ function App() {
                     разметка царапин.
                   </p>
                 )}
+                <a
+                  href={asset(jobId, "reference.html")}
+                  target="_blank"
+                  rel="noopener"
+                >
+                  Разметить без подсказок ↗
+                </a>
                 {!perFrame && (
                   <label>
                     <input
@@ -2046,32 +2147,57 @@ function App() {
               По умолчанию
             </button>
           </div>
-          <div className="sensitivity-scale">
-            <span>Сильный отклик</span>
-            <span>Включая слабый →</span>
-          </div>
           {video && (
             <label className="slider">
               <span>
-                Интервалы поворота <b>{settings.video_frames}</b>
+                Отбор кадров{" "}
+                <b>
+                  Частей · {settings.video_frames}
+                  {span >= 10
+                    ? " · ≈" +
+                      (span / settings.video_frames)
+                        .toFixed(1)
+                        .replace(".", ",") +
+                      "°"
+                    : " по времени"}
+                </b>
               </span>
               <input
-                aria-label="Интервалы поворота"
+                aria-label="На сколько частей разделить поворот"
                 type="range"
                 min="4"
                 max="120"
                 value={settings.video_frames}
                 onChange={(e) => update("video_frames", +e.target.value)}
               />
+              <small>
+                {span >= 10
+                  ? "Делим поворот " +
+                    span.toFixed(1).replace(".", ",") +
+                    "° на равные части."
+                  : "Поворот меньше 10°. Делим запись по номерам кадров."}{" "}
+                Из каждой непустой части берём один кадр с приоритетом видимой
+                метки и резкости. Добавляем первый, последний и ручные ключи.
+                Больше частей — дольше расчёт.
+              </small>
+              <small>
+                Сейчас в расчёте {video.selected} из {video.decoded} кадров.
+              </small>
             </label>
           )}
+          <p className="muted small">
+            {video
+              ? "Яркость измеряем от 0 (чёрный) до 255 (белый). Плюс показывает, насколько деталь светлее фона."
+              : "Баллы учитывают контраст и шум вокруг детали. Размер измеряем отдельно."}{" "}
+            Сдвиг вправо включает более слабые детали и больше шума.
+          </p>
           <label className="slider">
             <span>
-              Поиск линий <b>от {settings.line_threshold.toFixed(1)}</b>
+              Начало линии <b>{intensity(settings.line_threshold)}</b>
             </span>
             <input
-              aria-valuetext={"Минимальный отклик " + settings.line_threshold}
-              aria-label="Поиск линий"
+              aria-valuetext={intensity(settings.line_threshold)}
+              aria-label="Начало линии"
               type="range"
               min="1"
               max="18"
@@ -2081,18 +2207,26 @@ function App() {
                 setThresholds({ line_threshold: 19 - Number(e.target.value) })
               }
             />
-            <small>Хотя бы один участок должен дать такой отклик.</small>
+            <small>
+              {video
+                ? "Если с обеих сторон яркость 60, хотя бы в одном месте линия должна быть от " +
+                  (60 + settings.line_threshold * 2) +
+                  ". Сравниваем со сторонами примерно в 3 пикселях."
+                : "Если линия видна, но нигде не отмечена, уменьшите минимум баллов для начала поиска."}
+            </small>
           </label>
           <label className="slider">
             <span>
-              Слабые участки линии{" "}
+              Продолжение линии{" "}
               <b>
-                от{" "}
-                {(settings.line_threshold * settings.line_low_ratio).toFixed(2)}
+                {intensity(settings.line_threshold * settings.line_low_ratio)}
               </b>
             </span>
             <input
-              aria-label="Слабые участки линии"
+              aria-label="Продолжение линии"
+              aria-valuetext={intensity(
+                settings.line_threshold * settings.line_low_ratio,
+              )}
               type="range"
               min="0"
               max="50"
@@ -2106,19 +2240,28 @@ function App() {
             />
             <small>
               {settings.line_low_ratio === 1
-                ? "Слабые продолжения отключены."
-                : "Соседние участки могут быть на " +
+                ? "Для всей линии действует один минимум."
+                : "Для соседних пикселей допускаем на " +
                   Math.round(100 * (1 - settings.line_low_ratio)) +
-                  "% слабее."}
+                  "% меньше контраста" +
+                  (video
+                    ? ". При фоне 60 ищем от " +
+                      (
+                        60 +
+                        2 * settings.line_threshold * settings.line_low_ratio
+                      ).toLocaleString("ru-RU")
+                    : "") +
+                  "."}{" "}
+              Разрыв под бликом не заполняем.
             </small>
           </label>
           <label className="slider">
             <span>
-              Поиск точек <b>от {settings.point_threshold.toFixed(1)}</b>
+              Яркость точки <b>{intensity(settings.point_threshold)}</b>
             </span>
             <input
-              aria-valuetext={"Минимальный отклик " + settings.point_threshold}
-              aria-label="Поиск точек"
+              aria-valuetext={intensity(settings.point_threshold)}
+              aria-label="Яркость точки"
               type="range"
               min="1"
               max="18"
@@ -2129,7 +2272,11 @@ function App() {
               }
             />
             <small>
-              Отклик зависит от контраста с фоном. Размер измеряется отдельно.
+              {video
+                ? "При среднем фоне 60 ищем пики от " +
+                  (60 + settings.point_threshold * 2) +
+                  ". Проверяем максимум в окне 9 × 9 пикселей. Размер точки может быть меньше окна."
+                : "Сдвиньте вправо, если пропущены тусклые пятнышки. Влево, если слишком много шума."}
             </small>
           </label>
           <label className="check noise-filter">
@@ -2179,7 +2326,7 @@ function App() {
                     "Считаю выбранный кадр…"
                   )))
                 : geometryChanged
-                  ? "Геометрия или освещение изменены. Нужен пересчёт серии."
+                  ? "Для новых настроек нужен пересчёт серии."
                   : "Для предпросмотра откройте кадр с метками."}
               <button
                 className="analyze primary"
@@ -2217,9 +2364,9 @@ function App() {
             <details>
               <summary>Как считаются линии и точки</summary>
               <p>
-                Числа показывают силу локального отклика. Чем ниже минимум, тем
-                больше слабых деталей и шума проходит отбор. Результат может
-                разбиться на фрагменты или слиться.
+                Чем ниже минимум баллов, тем больше слабых деталей и шума
+                проходит отбор. Результат может разбиться на фрагменты или
+                слиться.
               </p>
               <p>
                 На выровненном изображении 1600 × 1600 измеряется площадь
@@ -2236,41 +2383,67 @@ function App() {
           <details>
             <summary>Метки, границы и блики</summary>
             <p className="muted small">
-              Задайте цвета для серии. Если оттенок изменился на одном кадре,
-              укажите метку прямо на снимке.
+              {video
+                ? "По умолчанию ищем выбранный цвет в полосе вокруг стекла. Сравниваем кадры, ослабляем неподвижный цвет и следим за плавным поворотом. Форма может быть любой. Проверьте, что крестик идёт по оправе, а не по отражению."
+                : "Задайте цвета для серии. Если оттенок изменился на одном кадре, укажите метку прямо на снимке."}
             </p>
-            <div className="marker-settings">
-              {(["orange", "blue"] as const).map((k) =>
-                video && k === "orange" ? null : (
-                  <div className="marker-row" key={k}>
-                    <input
-                      type="color"
-                      aria-label={
-                        k === "orange" ? "Цвет метки 1" : "Цвет метки 2"
-                      }
-                      value={settings[`${k}_color`]}
-                      onChange={(e) => update(`${k}_color`, e.target.value)}
-                    />
-                    <span>{k === "orange" ? "Метка 1" : "Метка 2"}</span>
-                    {!video && (
-                      <>
-                        <input
-                          type="number"
-                          aria-label={
-                            k === "orange" ? "Угол метки 1" : "Угол метки 2"
-                          }
-                          value={settings[`${k}_angle`]}
-                          onChange={(e) =>
-                            update(`${k}_angle`, +e.target.value)
-                          }
-                        />
-                        °
-                      </>
-                    )}
-                  </div>
-                ),
-              )}
-            </div>
+            {video && (
+              <p>
+                На вкладке «Кадр» нажмите «Метка для всего видео» и щёлкните
+                внутри точки или ленты. Берём цвет и расстояние до центра. Для
+                серых меток ищем светлое или тёмное пятно. «Поправить здесь»
+                уточняет угол в соседних кадрах. Затем пересчитайте серию.
+              </p>
+            )}
+            {video && settings.video_marker ? (
+              <p>
+                Образец с кадра {Number(settings.video_marker.slice(6))}. Чтобы
+                вернуться к поиску по цвету, уберите образец на вкладке «Кадр».
+              </p>
+            ) : (
+              <div className="marker-settings">
+                {(["orange", "blue"] as const).map((k) =>
+                  video && k === "orange" ? null : (
+                    <div className="marker-row" key={k}>
+                      <input
+                        type="color"
+                        aria-label={
+                          video
+                            ? "Цвет метки на оправе"
+                            : k === "orange"
+                              ? "Цвет метки 1"
+                              : "Цвет метки 2"
+                        }
+                        value={settings[`${k}_color`]}
+                        onChange={(e) => update(`${k}_color`, e.target.value)}
+                      />
+                      <span>
+                        {video
+                          ? "Цвет метки на оправе"
+                          : k === "orange"
+                            ? "Метка 1"
+                            : "Метка 2"}
+                      </span>
+                      {!video && (
+                        <>
+                          <input
+                            type="number"
+                            aria-label={
+                              k === "orange" ? "Угол метки 1" : "Угол метки 2"
+                            }
+                            value={settings[`${k}_angle`]}
+                            onChange={(e) =>
+                              update(`${k}_angle`, +e.target.value)
+                            }
+                          />
+                          °
+                        </>
+                      )}
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
             {(
               [
                 ["marker_hue_tolerance", "Допуск оттенка", 5, 70, 1],
@@ -2283,12 +2456,14 @@ function App() {
                 <label className="slider" key={key}>
                   <span>
                     {video && key === "radius_ratio"
-                      ? "Радиус / полукадр"
+                      ? "Ожидаемый радиус стекла"
                       : label}
                     <b>
                       {key === "min_signal" && !settings[key]
                         ? "Выкл."
-                        : settings[key]}
+                        : video && key === "radius_ratio"
+                          ? percentage(settings[key])
+                          : settings[key]}
                     </b>
                   </span>
                   <input
@@ -2299,6 +2474,15 @@ function App() {
                     value={settings[key]}
                     onChange={(e) => update(key, +e.target.value)}
                   />
+                  {video && (
+                    <small>
+                      {key === "radius_ratio"
+                        ? "Доля половины короткой стороны кадра. Для точной границы нажмите «Край» на фото."
+                        : key === "glare_threshold"
+                          ? "Пропускаем участки со средним фоном от этого уровня из 255 и небольшой отступ вокруг."
+                          : "Пропускаем фон темнее этого уровня из 255. Ноль сохраняет поиск на чёрном."}
+                    </small>
+                  )}
                 </label>
               ),
             )}

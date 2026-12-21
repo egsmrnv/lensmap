@@ -72,11 +72,72 @@ def marker_profile(image, center, color):
     return gaussian_filter1d(profile, 4, mode="wrap"), strength.argmax(axis=1) + round(r * 0.61)
 
 
-def follow(profiles):
+def marker_sample(path, settings):
+    """Read the clicked patch from the decoder, independent of display corrections."""
+    name = settings.video_marker
+    x, y = settings.overrides[name]["marker2"]
+    for i, _, image, _ in decode(path):
+        if name_for(i) != name:
+            continue
+        h, w = image.shape[:2]
+        if not (0 <= x < w and 0 <= y < h):
+            raise ValueError("Образец метки вне кадра")
+        x, y = int(x), int(y)
+        scale = 540 / min(w, h)
+        small = cv2.resize(image, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
+        center = rings(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+        dx, dy = np.array([x, y]) * scale - center
+        radius = math.hypot(dx, dy)
+        if radius < 35:
+            raise ValueError("Выберите метку на оправе, дальше от центра")
+        angle = round(math.atan2(dy, dx) * BINS / (2 * math.pi)) % BINS
+        target = np.median(image[max(0, y - 2) : y + 3, max(0, x - 2) : x + 3], axis=(0, 1))
+        return (i, angle), target, round(radius)
+    raise ValueError("Кадр с образцом метки отсутствует в видео")
+
+
+def sampled_profile(image, center, target, radius):
+    """Trace colour or light/dark contrast in a narrow annulus around the chosen mark."""
+    lo, hi = radius - min(54, radius // 5), radius + min(54, radius // 5) + 1
+    polar = cv2.warpPolar(image, (hi, BINS), tuple(center), hi, cv2.INTER_LINEAR | cv2.WARP_FILL_OUTLIERS)[
+        :, lo:
+    ]
+    theta = np.arange(BINS)[:, None] * 2 * np.pi / BINS
+    x = center[0] + np.cos(theta) * np.arange(lo, hi)
+    y = center[1] + np.sin(theta) * np.arange(lo, hi)
+    valid = (x >= 1) & (y >= 1) & (x < image.shape[1] - 1) & (y < image.shape[0] - 1)
+    rgb = polar.astype(np.float32)
+    if np.ptp(target) >= 25:
+        axis = target - target.mean()
+        axis /= np.abs(axis).sum() / 2
+        strength = np.maximum(rgb @ axis, 0) / np.sqrt(24 + rgb.max(axis=2))
+    else:
+        gray = rgb.mean(axis=2)
+
+        def blur(values):
+            return gaussian_filter1d(values.astype(np.float32), 12, axis=0, mode="wrap")
+
+        background = blur(gray * valid) / np.maximum(blur(valid), 1e-4)
+        contrast = (gray - background) * (1 if target.mean() >= 128 else -1)
+        strength = (
+            np.maximum(contrast, 0) / np.sqrt(24 + background) * np.exp(-abs(gray - target.mean()) / 70)
+        )
+    strength *= np.exp(-0.5 * ((np.arange(lo, hi) - radius) / max(6, radius * 0.10)) ** 2)
+    strength[~valid] = 0
+    profile = np.partition(strength, -3, axis=1)[:, -3:].mean(axis=1)
+    return gaussian_filter1d(profile, 2, mode="wrap"), strength.argmax(axis=1) + lo
+
+
+def follow(profiles, anchor=None):
     # Dynamic programming on a cylinder. A bright reflection cannot teleport
     # the path. Subtract the persistent response at each camera angle.
     signal = profiles - np.median(profiles, axis=0)
     score = np.clip(signal, 0, 4)
+    if anchor is not None:
+        i, column = anchor
+        value = score[i, column]
+        score[i] = -np.inf
+        score[i, column] = value
     previous = score[0]
     offsets = np.arange(-6, 7)
     parents = np.zeros(score.shape, np.int8)
@@ -100,6 +161,11 @@ def follow(profiles):
 
 def capture(path, settings, progress=None, previews=None):
     profiles, distances, centers, times, focus, edges = [], [], {}, [], [], []
+    sample = marker_sample(path, settings) if settings.video_marker else None
+    local_profiles = []
+    color = None
+    if sample and np.ptp(sample[1]) >= 25:
+        color = "#" + bytes(sample[1][::-1].astype(np.uint8)).hex()
     for i, t, image, count in decode(path):
         if progress and i % 10 == 0:
             progress(i, count or i + 1, "Движение метки")
@@ -118,7 +184,16 @@ def capture(path, settings, progress=None, previews=None):
                 gray, (270, 360), tuple(center), 270, cv2.INTER_LINEAR | cv2.WARP_FILL_OUTLIERS
             )
             edges.append(np.abs(polar[:, 2:].astype(float) - polar[:, :-2]).mean(0))
-        profile, distance = marker_profile(small, center, settings.blue_color)
+        if sample:
+            profile, distance = sampled_profile(small, center, sample[1], sample[2])
+            # A second image of the tape can survive clipping of the rim. Use
+            # it as weak angular support, never as the radius of the marker.
+            if color:
+                local_profiles.append(profile.copy())
+                support, _ = marker_profile(small, center, color)
+                profile += 0.42 * support
+        else:
+            profile, distance = marker_profile(small, center, settings.blue_color)
         profiles.append(profile)
         distances.append(distance)
         times.append(t)
@@ -127,7 +202,15 @@ def capture(path, settings, progress=None, previews=None):
         focus.append(float(np.mean(np.minimum(np.abs(cv2.Laplacian(roi, cv2.CV_32F)), 25))))
     ticks = np.arange(len(times))
     xy = np.array([np.interp(ticks, list(centers), values) for values in zip(*centers.values())]).T
-    angles, good = follow(np.asarray(profiles))
+    angles, good = follow(np.asarray(profiles), sample[0] if sample else None)
+    if local_profiles:
+        # Support alone is not a sighting of the chosen mark. Keep the angle
+        # estimate but exclude these frames from motion confirmation.
+        local = np.asarray(local_profiles)
+        local -= np.median(local, axis=0)
+        columns = np.rint(angles * 2).astype(int)
+        nearby = (columns[:, None] + np.arange(-5, 6)) % BINS
+        good &= np.take_along_axis(local, nearby, axis=1).max(axis=1) > 0.37
     # Use the inner strong edge at the start of a bank of mechanical rings.
     energy = np.median(edges, axis=0)
     band = np.arange(145, 221)
@@ -136,7 +219,7 @@ def capture(path, settings, progress=None, previews=None):
     radius = int(band[strength.argmax()]) if strength.max() > 4 else round(prior)
     observed = np.array(distances)[ticks, np.rint(angles * 2).astype(int) % BINS]
     # The same tape may appear reflected deep inside the glass.
-    typical = np.median(observed[good]) if good.any() else 245
+    typical = sample[2] if sample else np.median(observed[good]) if good.any() else 245
     distance = median_filter(np.where(abs(observed - typical) < 22, observed, typical), 17)
     if good.any():
         distance = np.interp(ticks, ticks[good], distance[good])
