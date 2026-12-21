@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lensmap-local"
+version = "0.2.0"
+description = "Map candidate surface features from a video or photographs of a rotating lens"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+lensmap-video = "lensmap.video:main"
+lensmap-photos = "lensmap.pipeline:main"
+
+[tool.setuptools]
+packages = ["lensmap"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}

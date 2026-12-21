@@ -21,10 +21,13 @@ class Settings:
     glare_threshold: int = 205
     min_signal: float = 0.0
     filter_point_noise: bool = True
+    video_frames: int = 40
     colors: dict = field(default_factory=lambda: COLORS.copy())
     overrides: dict = field(default_factory=dict)
 
     def __post_init__(self):
+        if type(self.video_frames) is not int or not 4 <= self.video_frames <= 120:
+            raise ValueError("video_frames must be between 4 and 120")
         if not isinstance(self.filter_point_noise, bool):
             raise ValueError("filter_point_noise must be boolean")
         if not 0.5 <= self.line_low_ratio <= 1:

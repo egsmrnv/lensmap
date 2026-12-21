@@ -1,3 +1,4 @@
+import { Timeline, Sources, atIndex } from "./VideoReview";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -213,7 +214,26 @@ function App() {
     null,
   );
   const fileInput = useRef<HTMLInputElement>(null);
-  const frame = result?.frames.find((f) => f.id === frameId);
+  const video = result?.video;
+  const [onlyMoving, setOnlyMoving] = useState(true);
+  const [eraseType, setEraseType] = useState<Category | "all">("all");
+  const frame =
+    result?.frames.find((f) => f.id === frameId) ??
+    (result && video ? atIndex(result, Number(frameId.slice(6))) : undefined);
+  function seek(index: number) {
+    if (!result || !video) return;
+    const next = atIndex(result, index);
+    if (next) {
+      setGuides(true);
+      setSelection("");
+      chooseFrame(next, "original");
+    }
+  }
+  function lookAt(f: Frame, x: number, y: number) {
+    chooseFrame(f, "aligned");
+    setPan([x, y]);
+    setZoom(5);
+  }
   const reference = result?.frames.find(
     (f) => f.id === referenceId && f.matrix,
   );
@@ -228,13 +248,21 @@ function App() {
   const coverage = perFrame
     ? frame?.usable_fraction
     : result?.usable_area_fraction;
+  const videoMap = useMemo(
+    () =>
+      video && onlyMoving
+        ? objects.filter((o) => o.motion === "glass" || o.source === "manual")
+        : objects,
+    [objects, video, onlyMoving],
+  );
+  const displayed = perFrame ? objects : videoMap;
   const frameCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const obj of objects)
+    for (const obj of displayed)
       for (const e of obj.evidence)
         counts[e.frame] = (counts[e.frame] ?? 0) + 1;
     return counts;
-  }, [objects]);
+  }, [displayed]);
   const needReview =
     result?.frames.filter((f) => f.matrix && f.quality === "review").length ??
     0;
@@ -283,9 +311,9 @@ function App() {
             return evidence ? [{ ...o, geometry: evidence.geometry }] : [];
           })
         : stage === "summary"
-          ? projectOnto(objects, frameId)
-          : objects,
-    [perFrame, objects, frameId, stage],
+          ? projectOnto(videoMap, frameId)
+          : videoMap,
+    [perFrame, objects, frameId, stage, videoMap],
   );
   const scoped = previewObjects ?? appliedObjects;
   const selected = scoped.find((o) => o.id === selection);
@@ -314,6 +342,7 @@ function App() {
               : showTransferred)) &&
           (showingPreview ||
             o.category !== "Point" ||
+            (video && onlyMoving && !perFrame) ||
             motion === "all" ||
             (motion === "movingOrUnknown" && o.motion !== "sensor") ||
             (o.motion ?? "unknown") === motion),
@@ -327,6 +356,9 @@ function App() {
       showTransferred,
       showingPreview,
       motion,
+      video,
+      perFrame,
+      onlyMoving,
     ],
   );
   const list = filtered.filter(
@@ -365,7 +397,12 @@ function App() {
   }
   function downloadResult(format: "svg" | "png" | "json" | "photo") {
     if (!result) return;
-    const data = updatedResult(result, objects, settings.colors, reference?.id);
+    const data = updatedResult(
+      result,
+      format === "json" ? objects : videoMap,
+      settings.colors,
+      reference?.id,
+    );
     if (format === "photo") {
       if (reference)
         exportPhoto(data, asset(jobId, reference.images.original)).catch((e) =>
@@ -378,6 +415,8 @@ function App() {
   }
   function load(id: string, r: Result, name: string, keepFrame: boolean) {
     setJobId(id);
+    setOnlyMoving(true);
+    setEraseType("all");
     setTitle(name);
     setResult(r);
     setSettings(r.settings);
@@ -540,6 +579,11 @@ function App() {
         !["ArrowLeft", "ArrowRight"].includes(e.key)
       )
         return;
+      if (video && perFrame && frame?.index != null) {
+        e.preventDefault();
+        seek(frame.index + (e.key === "ArrowRight" ? 1 : -1));
+        return;
+      }
       const next =
         result.frames[
           result.frames.findIndex((f) => f.id === frameId) +
@@ -607,8 +651,31 @@ function App() {
   useEffect(() => {
     function keyDown(e: KeyboardEvent) {
       if (e.key === "Shift") setShift(true);
-      if (busy || (e.target as Element)?.closest("input,select,textarea"))
+      if (
+        busy ||
+        (e.target as Element)?.closest(
+          'input:not([type="range"]):not([type="checkbox"]),select,textarea',
+        )
+      )
         return;
+      if (canDraw && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const key = e.code;
+        if (["KeyL", "KeyP", "KeyE"].includes(key)) {
+          e.preventDefault();
+          setDraft([]);
+          setOverlay(true);
+          setTool(
+            key === "KeyL" ? "polyline" : key === "KeyP" ? "point" : "erase",
+          );
+          if (key !== "KeyE")
+            setManualCategory(key === "KeyL" ? "Line" : "Point");
+        }
+        if (erasing && ["Digit0", "Digit1", "Digit2"].includes(key)) {
+          setEraseType(
+            key === "Digit1" ? "Line" : key === "Digit2" ? "Point" : "all",
+          );
+        }
+      }
       if (e.key === "Escape") {
         setTool("pan");
         setDraft([]);
@@ -716,6 +783,15 @@ function App() {
       tool === "erase"
     )
       return;
+    if (video && result && stage === "usable_coverage") {
+      const [x, y] = locate(e).map((q) => q * 1.6);
+      const tile = video.tiles
+        .filter((t) => x >= t.x && x < t.x + 250 && y >= t.y && y < t.y + 250)
+        .sort((a, b) => b.score - a.score)[0];
+      const target = tile && result.frames.find((f) => f.id === tile.frame);
+      if (target) lookAt(target, x / 1.6, y / 1.6);
+      return;
+    }
     if (tool === "pan") {
       setSelection("");
       return;
@@ -737,9 +813,11 @@ function App() {
           : tool === "radius"
             ? { radius }
             : { [tool]: [x, y] };
+      const key = { ...override, ...change };
+      if (video && tool === "marker2") delete key.rotation;
       update("overrides", {
         ...settings.overrides,
-        [frame.name]: { ...override, ...change },
+        [frame.name]: key,
       });
       setTool("pan");
       return;
@@ -757,7 +835,14 @@ function App() {
     const projection = original && frame ? originalTransform(frame) : undefined;
     const k = projection ? Math.hypot(projection.a, projection.b) : 1;
     const radius = 7 / ((canvas.current?.getScreenCTM()?.a ?? 1) * k);
-    const hits = hitMarks(filtered, s.last, p, radius);
+    const hits = hitMarks(
+      eraseType === "all"
+        ? filtered
+        : filtered.filter((o) => o.category === eraseType),
+      s.last,
+      p,
+      radius,
+    );
     if (hits.size) {
       erase(hits, perFrame, !s.changed);
       s.changed = true;
@@ -914,7 +999,7 @@ function App() {
             ref={fileInput}
             type="file"
             multiple
-            accept=".heic,.heif,.hif,.jpg,.jpeg,.png"
+            accept=".mov,.mp4,.m4v,.heic,.heif,.hif,.jpg,.jpeg,.png"
             hidden
             onChange={(e) => upload(e.target.files)}
           />
@@ -1012,7 +1097,9 @@ function App() {
                 )}
                 <div>
                   <b>
-                    {String(i + 1).padStart(2, "0")} · {f.name}
+                    {video
+                      ? `№${f.index} · ${f.seconds?.toFixed(2)} с · ${f.rotation?.toFixed(1)}°`
+                      : `${String(i + 1).padStart(2, "0")} · ${f.name}`}
                   </b>
                   <small
                     className={
@@ -1024,7 +1111,9 @@ function App() {
                     }
                   >
                     {f.id === referenceId && "★ "}
-                    {qualityLabels[f.quality]}
+                    {video && f.quality === "review"
+                      ? "Угол восстановлен"
+                      : qualityLabels[f.quality]}
                   </small>
                   <small>
                     {showingPreview && f.id === frameId
@@ -1046,7 +1135,12 @@ function App() {
                 Проверьте контур и маркеры перед совмещением. Значения в
                 пикселях оригинала.
               </p>
-              <button onClick={() => chooseFrame(frame, "boundary")}>
+              <button
+                onClick={() => {
+                  setGuides(true);
+                  chooseFrame(frame, video ? "original" : "boundary");
+                }}
+              >
                 Показать границу
               </button>
               <div className="input-grid">
@@ -1091,12 +1185,14 @@ function App() {
               >
                 Сбросить коррекцию
               </button>
-              <p className="small muted">
-                {sourceLabel(frame)} · расхождение меток{" "}
-                {frame.marker_disagreement == null
-                  ? "—"
-                  : Math.round(frame.marker_disagreement) + "°"}
-              </p>
+              {!video && (
+                <p className="small muted">
+                  {sourceLabel(frame)} · расхождение меток{" "}
+                  {frame.marker_disagreement == null
+                    ? "—"
+                    : Math.round(frame.marker_disagreement) + "°"}
+                </p>
+              )}
               {frame.error && <p className="danger">{frame.error}</p>}
             </details>
           )}
@@ -1107,7 +1203,10 @@ function App() {
               {["summary", "map", "original", "aligned"].map((s) => (
                 <button
                   key={s}
-                  className={stage === s ? "active" : ""}
+                  className={
+                    (stage === s ? "active " : "") +
+                    (s === "original" ? "frame-tab" : "")
+                  }
                   disabled={
                     !result ||
                     (s === "summary" && !reference) ||
@@ -1164,10 +1263,9 @@ function App() {
               ]
                 .filter(
                   (k) =>
-                    k === "combined" ||
                     frame?.images[k] ||
-                    k.includes("coverage") ||
-                    (k === "reference" && result?.images.reference),
+                    (k !== "usable" &&
+                      result?.images[k === "usable_coverage" ? "usable" : k]),
                 )
                 .map((k) => (
                   <option key={k} value={k}>
@@ -1189,6 +1287,8 @@ function App() {
                 ↖ Выбор
               </button>
               <button
+                aria-keyshortcuts="L"
+                title="Линия · L"
                 disabled={!canDraw}
                 className={tool === "polyline" ? "active" : ""}
                 onClick={() => {
@@ -1201,6 +1301,8 @@ function App() {
                 ╱ Линия
               </button>
               <button
+                aria-keyshortcuts="P"
+                title="Точка · P"
                 disabled={!canDraw}
                 className={tool === "point" ? "active" : ""}
                 onClick={() => {
@@ -1213,7 +1315,7 @@ function App() {
                 • Точка
               </button>
               <button
-                title="Ластик · удерживайте Shift"
+                title="Ластик · E или удерживайте Shift"
                 disabled={!canDraw}
                 className={erasing ? "active" : ""}
                 onClick={() => {
@@ -1260,6 +1362,22 @@ function App() {
               Разметка
             </label>
           </div>
+          {erasing && (
+            <div className="edit-hint">
+              <span>Стирать</span>
+              <div className="tool-group">
+                {(["all", "Line", "Point"] as const).map((v, i) => (
+                  <button
+                    key={v}
+                    className={eraseType === v ? "active" : ""}
+                    onClick={() => setEraseType(v)}
+                  >
+                    {i} · {v === "all" ? "Всё" : labels[v]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {result && canDraw && (
             <div className="edit-hint">
               <span>
@@ -1338,30 +1456,33 @@ function App() {
                 {sourceLabel(frame)}
               </label>
               {(["center", "radius", "marker1", "marker2"] as const).map(
-                (key, i) => (
-                  <button
-                    key={key}
-                    className={tool === key ? "active" : ""}
-                    onClick={() => {
-                      setGuides(true);
-                      setTool(tool === key ? "pan" : key);
-                      setDraft([]);
-                    }}
-                  >
-                    {i >= 2 && (
-                      <i
-                        style={{
-                          background:
-                            i === 2
-                              ? settings.orange_color
-                              : settings.blue_color,
-                        }}
-                      />
-                    )}
-                    {["Центр", "Край", "Метка 1", "Метка 2"][i]}
-                    {i >= 2 && !markers[i - 2] ? " ?" : ""}
-                  </button>
-                ),
+                (key, i) =>
+                  video && key === "marker1" ? null : (
+                    <button
+                      key={key}
+                      className={tool === key ? "active" : ""}
+                      onClick={() => {
+                        setGuides(true);
+                        setTool(tool === key ? "pan" : key);
+                        setDraft([]);
+                      }}
+                    >
+                      {i >= 2 && (
+                        <i
+                          style={{
+                            background:
+                              i === 2
+                                ? settings.orange_color
+                                : settings.blue_color,
+                          }}
+                        />
+                      )}
+                      {video && i === 3
+                        ? "Метка"
+                        : ["Центр", "Край", "Метка 1", "Метка 2"][i]}
+                      {i >= 2 && !markers[i - 2] ? " ?" : ""}
+                    </button>
+                  ),
               )}
               {geometryChanged && (
                 <button
@@ -1385,6 +1506,14 @@ function App() {
               </small>
             </div>
           )}
+          {video && frame && (
+            <Timeline
+              video={video}
+              frame={frame}
+              settings={settings}
+              seek={seek}
+            />
+          )}
           <div
             className={"canvas-area " + (tool !== "pan" ? "drawing" : "")}
             onDragOver={(e) => e.preventDefault()}
@@ -1400,7 +1529,7 @@ function App() {
                 </span>
                 <h1>Новая серия</h1>
                 <p>
-                  Добавьте фотографии одного объектива
+                  Добавьте видео вращения или фотографии
                   <br />
                   или выберите готовую серию слева.
                 </p>
@@ -1411,7 +1540,7 @@ function App() {
                 >
                   Загрузить серию
                 </button>
-                <small>HEIF / HIF · JPEG · PNG</small>
+                <small>MOV / MP4 / M4V · HEIF / HIF · JPEG · PNG</small>
               </div>
             ) : (
               <div className="viewport">
@@ -1505,7 +1634,7 @@ function App() {
                                 paintOrder="stroke"
                                 fontSize={18 / scale}
                               >
-                                {i + 1}
+                                {video ? "М" : i + 1}
                               </text>
                             </g>
                           ),
@@ -1632,7 +1761,11 @@ function App() {
             </span>
             <span className={coverage != null && coverage < 0.65 ? "warn" : ""}>
               {result
-                ? "Зона анализа · " + percentage(coverage) + " стекла"
+                ? frame?.quality === "proxy" && perFrame
+                  ? "Превью"
+                  : (video && !perFrame ? "Покрытие · " : "Зона анализа · ") +
+                    percentage(coverage) +
+                    " стекла"
                 : "Ожидание серии"}
             </span>
             <span>
@@ -1657,6 +1790,70 @@ function App() {
             </span>
             <strong className="total">{scoped.length}</strong>
           </div>
+          {video && result && (
+            <>
+              <div className="video-report">
+                <button
+                  className={stage === "usable_coverage" ? "active" : ""}
+                  onClick={() => {
+                    changeView("usable_coverage");
+                    setZoom(1);
+                    setPan([500, 500]);
+                    setTool("pan");
+                    setDraft([]);
+                    setSelection("");
+                  }}
+                >
+                  Покрытие <b>{(video.metrics.coverage * 100).toFixed(2)}%</b>{" "}
+                  ↗
+                </button>
+                <p>
+                  {video.selected} из {video.decoded} кадров в анализе ·{" "}
+                  {video.tracking.tracked ?? 0} с автотрекингом
+                </p>
+                {stage === "usable_coverage" ? (
+                  <p>
+                    Чем светлее бирюзовый, тем больше ракурсов. Жёлтый — мало
+                    данных. Красный — нет обзора. Нажмите на участок, чтобы
+                    открыть лучший доступный кадр.
+                  </p>
+                ) : (
+                  <p>
+                    Precision и Recall пока неизвестны. Нужна независимая
+                    разметка царапин.
+                  </p>
+                )}
+                {!perFrame && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={onlyMoving}
+                      onChange={(e) => {
+                        setOnlyMoving(e.target.checked);
+                        setSelection("");
+                      }}
+                    />{" "}
+                    Только вращающиеся и ручные
+                  </label>
+                )}
+                <p>
+                  {frame?.quality === "proxy" && perFrame
+                    ? "Для анализа кадра задайте метку, центр или край и пересчитайте серию."
+                    : perFrame
+                      ? "Кандидаты текущего кадра."
+                      : "Фильтр движения действует на итог и экспорт изображений. В JSON остаются все кандидаты."}
+                </p>
+              </div>
+              {selected && !showingPreview && (
+                <Sources
+                  object={selected}
+                  frames={result.frames}
+                  url={(path) => asset(jobId, path)}
+                  open={lookAt}
+                />
+              )}
+            </>
+          )}
           <div className="category-list">
             {categories.map((c) => (
               <div className="category-row" key={c}>
@@ -1712,11 +1909,11 @@ function App() {
                   }}
                 />
                 Только с других кадров{" "}
-                <b>{objects.length - (frameCounts[reference.id] ?? 0)}</b>
+                <b>{displayed.length - (frameCounts[reference.id] ?? 0)}</b>
               </label>
             </div>
           )}
-          {result && !showingPreview && (
+          {result && !showingPreview && (!video || perFrame || !onlyMoving) && (
             <div className="motion-panel">
               <div>Точки по движению</div>
               <button
@@ -1758,7 +1955,7 @@ function App() {
               onChange={(e) => setOpacity(+e.target.value)}
             />
           </label>
-          {result && (
+          {result && !video && (
             <div className="explain">
               {perFrame ? (
                 frame?.matrix ? (
@@ -1853,6 +2050,21 @@ function App() {
             <span>Сильный отклик</span>
             <span>Включая слабый →</span>
           </div>
+          {video && (
+            <label className="slider">
+              <span>
+                Интервалы поворота <b>{settings.video_frames}</b>
+              </span>
+              <input
+                aria-label="Интервалы поворота"
+                type="range"
+                min="4"
+                max="120"
+                value={settings.video_frames}
+                onChange={(e) => update("video_frames", +e.target.value)}
+              />
+            </label>
+          )}
           <label className="slider">
             <span>
               Поиск линий <b>от {settings.line_threshold.toFixed(1)}</b>
@@ -1991,24 +2203,36 @@ function App() {
               </button>
             </div>
           )}
-          <details>
-            <summary>Как считаются линии и точки</summary>
-            <p>
-              Числа показывают силу локального отклика. Чем ниже минимум, тем
-              больше слабых деталей и шума проходит отбор. Результат может
-              разбиться на фрагменты или слиться.
-            </p>
-            <p>
-              На выровненном изображении 1600 × 1600 измеряется площадь
-              связанных пикселей. Для точек это 2–100 пикселей, для широких
-              пятен 35–500 при пороге ×1,35. Вытянутые пятна и точки рядом с
-              линиями отбрасываются.
-            </p>
-            <p>
-              Выберите точку на снимке, чтобы узнать её площадь. Число отметок
-              не равно числу повреждений.
-            </p>
-          </details>
+          {video ? (
+            <details>
+              <summary>Как считаются линии и точки</summary>
+              <p>
+                Линия должна быть ярче фона с обеих сторон. Ищем отрезки длиной
+                от 18 пикселей на сетке 1600 × 1600. Точки — локальные
+                максимумы. Для обеих категорий проверяем движение между
+                ракурсами.
+              </p>
+            </details>
+          ) : (
+            <details>
+              <summary>Как считаются линии и точки</summary>
+              <p>
+                Числа показывают силу локального отклика. Чем ниже минимум, тем
+                больше слабых деталей и шума проходит отбор. Результат может
+                разбиться на фрагменты или слиться.
+              </p>
+              <p>
+                На выровненном изображении 1600 × 1600 измеряется площадь
+                связанных пикселей. Для точек это 2–100 пикселей, для широких
+                пятен 35–500 при пороге ×1,35. Вытянутые пятна и точки рядом с
+                линиями отбрасываются.
+              </p>
+              <p>
+                Выберите точку на снимке, чтобы узнать её площадь. Число отметок
+                не равно числу повреждений.
+              </p>
+            </details>
+          )}
           <details>
             <summary>Метки, границы и блики</summary>
             <p className="muted small">
@@ -2016,28 +2240,36 @@ function App() {
               укажите метку прямо на снимке.
             </p>
             <div className="marker-settings">
-              {(["orange", "blue"] as const).map((k) => (
-                <div className="marker-row" key={k}>
-                  <input
-                    type="color"
-                    aria-label={
-                      k === "orange" ? "Цвет метки 1" : "Цвет метки 2"
-                    }
-                    value={settings[`${k}_color`]}
-                    onChange={(e) => update(`${k}_color`, e.target.value)}
-                  />
-                  <span>{k === "orange" ? "Метка 1" : "Метка 2"}</span>
-                  <input
-                    type="number"
-                    aria-label={
-                      k === "orange" ? "Угол метки 1" : "Угол метки 2"
-                    }
-                    value={settings[`${k}_angle`]}
-                    onChange={(e) => update(`${k}_angle`, +e.target.value)}
-                  />
-                  °
-                </div>
-              ))}
+              {(["orange", "blue"] as const).map((k) =>
+                video && k === "orange" ? null : (
+                  <div className="marker-row" key={k}>
+                    <input
+                      type="color"
+                      aria-label={
+                        k === "orange" ? "Цвет метки 1" : "Цвет метки 2"
+                      }
+                      value={settings[`${k}_color`]}
+                      onChange={(e) => update(`${k}_color`, e.target.value)}
+                    />
+                    <span>{k === "orange" ? "Метка 1" : "Метка 2"}</span>
+                    {!video && (
+                      <>
+                        <input
+                          type="number"
+                          aria-label={
+                            k === "orange" ? "Угол метки 1" : "Угол метки 2"
+                          }
+                          value={settings[`${k}_angle`]}
+                          onChange={(e) =>
+                            update(`${k}_angle`, +e.target.value)
+                          }
+                        />
+                        °
+                      </>
+                    )}
+                  </div>
+                ),
+              )}
             </div>
             {(
               [
@@ -2046,26 +2278,30 @@ function App() {
                 ["glare_threshold", "Порог бликов", 100, 255, 1],
                 ["min_signal", "Отсечение теней", 0, 40, 1],
               ] as const
-            ).map(([key, label, min, max, step]) => (
-              <label className="slider" key={key}>
-                <span>
-                  {label}
-                  <b>
-                    {key === "min_signal" && !settings[key]
-                      ? "Выкл."
-                      : settings[key]}
-                  </b>
-                </span>
-                <input
-                  type="range"
-                  min={min}
-                  max={max}
-                  step={step}
-                  value={settings[key]}
-                  onChange={(e) => update(key, +e.target.value)}
-                />
-              </label>
-            ))}
+            ).map(([key, label, min, max, step]) =>
+              video && key === "marker_hue_tolerance" ? null : (
+                <label className="slider" key={key}>
+                  <span>
+                    {video && key === "radius_ratio"
+                      ? "Радиус / полукадр"
+                      : label}
+                    <b>
+                      {key === "min_signal" && !settings[key]
+                        ? "Выкл."
+                        : settings[key]}
+                    </b>
+                  </span>
+                  <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={step}
+                    value={settings[key]}
+                    onChange={(e) => update(key, +e.target.value)}
+                  />
+                </label>
+              ),
+            )}
             <p>
               При боковом свете оставьте отсечение теней выключенным. Даже
               слабые точки и линии на чёрном фоне попадут в область поиска.
@@ -2239,6 +2475,15 @@ function App() {
               >
                 Эталонное фото с картой ↓
               </button>
+            )}
+            {video && (
+              <a
+                className="settings-download"
+                href={asset(jobId, "settings.json")}
+                download="settings.json"
+              >
+                Настройки и ключи расчёта ↓
+              </a>
             )}
             <small>PNG 2000 × 2000 · прозрачный фон</small>
           </div>

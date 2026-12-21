@@ -75,7 +75,7 @@ export function removeMarks(
             )
           : base,
     };
-    if (obj.category === "Point")
+    if (obj.category === "Point" || obj.motion)
       updated.motion =
         spaces.size > 1
           ? "ambiguous"

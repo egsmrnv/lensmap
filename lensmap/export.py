@@ -8,17 +8,19 @@ from PIL import Image, ImageDraw
 from .settings import CATEGORIES
 
 
-def save_exports(result, directory):
+def save_exports(result, directory, *, map_objects=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "analysis.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    if map_objects is None:
+        map_objects = result["objects"]
     svg = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", width="1000", height="1000", viewBox="0 0 1000 1000")
     image = Image.new("RGBA", (2000, 2000))
     draw = ImageDraw.Draw(image)
     for category in CATEGORIES:
         color = result["settings"]["colors"][category]
         group = ET.SubElement(svg, "g", id=category.lower(), fill="none", stroke=color, **{"stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round"})
-        for obj in result["objects"]:
+        for obj in map_objects:
             if obj["category"] != category:
                 continue
             geom = obj["geometry"]

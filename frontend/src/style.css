@@ -1208,3 +1208,126 @@ small {
     padding: 8px 4px;
   }
 }
+.timeline {
+  padding: 7px 12px;
+  background: #131e24;
+  border-block: 1px solid var(--border);
+  font-size: 11px;
+  color: #adbdc7;
+  font-variant-numeric: tabular-nums;
+}
+.timeline > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+.timeline strong {
+  color: #8fe5e9;
+}
+.timeline button {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.timeline .track {
+  margin: 4px 0;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.track > div {
+  flex: 1;
+  position: relative;
+  height: 20px;
+}
+.track svg,
+.track input {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  margin: 0;
+}
+.track svg {
+  top: 6px;
+  height: 8px;
+  border-radius: 3px;
+}
+.track input {
+  top: 0;
+  height: 20px;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.track input::-webkit-slider-thumb {
+  appearance: none;
+  background: white;
+  border: 1px solid #184248;
+  border-radius: 2px;
+  width: 5px;
+  height: 19px;
+}
+.video-report,
+.source-detail {
+  margin-block: 10px;
+  padding: 10px;
+  background: #1b262e;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.video-report button {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.video-report b {
+  margin-left: auto;
+  color: #91e1e7;
+}
+.video-report p,
+.source-detail p {
+  color: #acbcc5;
+  font-size: 11px;
+  margin: 6px 0;
+}
+.video-report label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.source-detail > div {
+  display: flex;
+  overflow: auto;
+  gap: 6px;
+}
+.source-detail button {
+  font-size: 10px;
+  white-space: nowrap;
+  padding: 3px;
+}
+.source-detail svg {
+  display: block;
+  width: 88px;
+  height: 88px;
+  margin-bottom: 4px;
+  background: #080b0e;
+}
+.tabs .frame-tab {
+  margin-left: 12px;
+  border-left: 1px solid #364047;
+}
+@media (max-width: 480px) {
+  .tabs .frame-tab {
+    margin-left: 4px;
+  }
+  .timeline {
+    padding: 5px 8px;
+  }
+}
+.settings-download {
+  display: block;
+  font-size: 12px;
+  padding: 8px 0;
+  color: var(--accent);
+}

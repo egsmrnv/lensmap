@@ -6,3 +6,6 @@ frontend/node_modules/
 frontend/dist/
 .playwright-cli/
 output/playwright/
+
+*.egg-info/
+build/

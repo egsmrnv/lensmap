@@ -16,6 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from .detection import detect, merge
 from .pipeline import EXTENSIONS, inspect
 from .settings import Settings
+from .tracking import VIDEO_EXTENSIONS
+from .video import inspect_video, features
 
 ROOT = Path(__file__).resolve().parent.parent
 _session = tempfile.TemporaryDirectory(prefix="lensmap-")
@@ -65,14 +67,18 @@ def create_job(paths, settings, title, reference=None):
 
     def work():
         try:
-            result = inspect(sorted(input_dir.iterdir()), directory / "artifacts", settings, update)
+            inputs = sorted(input_dir.iterdir())
+            if inputs[0].suffix.lower() in VIDEO_EXTENSIONS:
+                result = inspect_video(inputs[0], directory / "artifacts", settings, update)
+            else:
+                result = inspect(inputs, directory / "artifacts", settings, update)
             if (directory / "reference.png").is_file():
                 from .export import save_exports
                 shutil.copy2(directory / "reference.png", directory / "artifacts" / "reference.png")
                 result["images"]["reference"] = "reference.png"
                 save_exports(result, directory / "artifacts")
             with lock:
-                jobs[job_id].update(state="complete", done=len(paths))
+                jobs[job_id].update(state="complete", done=jobs[job_id]["total"])
         except Exception as exc:
             with lock:
                 jobs[job_id].update(state="failed", error=str(exc))
@@ -116,7 +122,10 @@ def upload(files: list[UploadFile], settings: str = Form("{}")):
         paths = []
         for file in files:
             name = Path(file.filename or "").name
-            if Path(name).suffix.lower() not in EXTENSIONS or name in {p.name for p in paths}:
+            suffix = Path(name).suffix.lower()
+            if suffix in VIDEO_EXTENSIONS and len(files) != 1:
+                raise HTTPException(422, "Выберите один ролик или серию фотографий")
+            if suffix not in EXTENSIONS | VIDEO_EXTENSIONS or name in {p.name for p in paths}:
                 raise HTTPException(422, f"Unsupported or duplicated filename: {name}")
             path = Path(temp) / name
             with path.open("wb") as target:
@@ -138,6 +147,9 @@ def preview(job_id: str, frame_id: str = Form(...), settings: str = Form(...)):
     if any(value != result["settings"][key] for key, value in parsed.to_dict().items() if key not in allowed):
         raise HTTPException(422, "Для новой геометрии или освещения пересчитайте серию")
     images = frame["images"]
+    if "video" in result:
+        source = cv2.cvtColor(cv2.imread(str(directory / images["original"])), cv2.COLOR_BGR2RGB)
+        return {"objects": merge(features(source,frame,parsed)[0])}
     rgb = cv2.cvtColor(cv2.imread(str(directory / images["aligned"])), cv2.COLOR_BGR2RGB)
     # Thresholds do not change the usable mask. Reuse it to exclude uncovered edges.
     coverage = cv2.imread(str(directory / images["usable"]), cv2.IMREAD_GRAYSCALE) > 0

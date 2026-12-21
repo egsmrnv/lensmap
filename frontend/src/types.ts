@@ -58,6 +58,7 @@ export type Settings = {
   radius_ratio: number;
   glare_threshold: number;
   min_signal: number;
+  video_frames: number;
   filter_point_noise: boolean;
   colors: Record<Category, string>;
   overrides: Record<string, Override>;
@@ -74,6 +75,7 @@ export const defaults: Settings = {
   radius_ratio: 0.72,
   glare_threshold: 205,
   min_signal: 0,
+  video_frames: 40,
   filter_point_noise: true,
   overrides: {},
   colors: {
@@ -82,6 +84,9 @@ export const defaults: Settings = {
   },
 };
 export type Frame = {
+  index?: number;
+  seconds?: number;
+  marker_source?: "manual" | "tracked" | "interpolated" | "missing";
   id: string;
   name: string;
   images: Record<string, string>;
@@ -108,6 +113,7 @@ export type Frame = {
   perspective?: string;
 };
 export type Result = {
+  video?: import("./VideoReview").VideoData;
   version: number;
   reference_frame?: string;
   coordinate_system: { viewBox: number[]; center: number[]; radius: number };
