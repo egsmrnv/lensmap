@@ -1,5 +1,6 @@
 """Single-process HTTP interface for local processing and artifacts."""
 import json
+import os
 import shutil
 import tempfile
 import uuid
@@ -29,7 +30,14 @@ jobs = {}
 
 
 def samples():
-    return {p.name: p for p in sorted(ROOT.glob("made*/Sigma*")) if p.is_dir()}
+    folder = Path(os.getenv("LENSMAP_VIDEO_DIR") or ROOT / "samples/video")
+    if not folder.is_dir():
+        return {}
+    return {
+        p.name: p for p in sorted(folder.iterdir())
+        if not p.name.startswith(".") and not p.is_symlink() and p.is_file()
+        and p.suffix.lower() in VIDEO_EXTENSIONS
+    }
 
 
 def parse_settings(raw):
@@ -89,8 +97,10 @@ def create_job(paths, settings, title, reference=None):
 
 @app.get("/api/samples")
 def get_samples():
-    return [{"name": name, "count": sum(p.suffix.lower() in EXTENSIONS and p.stem != "scratch-map" for p in folder.iterdir())}
-            for name, folder in samples().items()]
+    titles = {"sigmaart-14": "Sigma Art 14 mm", "sigmaart-24": "Sigma Art 24 mm",
+              "sonyg2-1635": "Sony G II 16–35 mm"}
+    return [{"name": name, "title": titles.get(path.stem.lower(), path.stem),
+             "format": path.suffix[1:].upper()} for name, path in samples().items()]
 
 
 @app.delete("/api/runs/{job_id}")
@@ -106,11 +116,10 @@ def discard(job_id: str):
 
 @app.post("/api/sample")
 def analyze_sample(name: str = Form(...), settings: str = Form("{}")):
-    folder = samples().get(name)
-    if not folder:
-        raise HTTPException(404, "Unknown sample")
-    return create_job([p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS and p.stem != "scratch-map"],
-                      parse_settings(settings), name, folder / "scratch-map.png")
+    video = samples().get(name)
+    if not video:
+        raise HTTPException(404, "Видео отсутствует в каталоге эталонных серий")
+    return create_job([video], parse_settings(settings), name)
 
 
 @app.post("/api/upload")

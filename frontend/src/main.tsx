@@ -1,3 +1,4 @@
+import { FrameDialog, MarkerPanel, Icon, type MarkerTool } from "./Inspection";
 import { Timeline, Sources, atIndex } from "./VideoReview";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -31,7 +32,7 @@ import { usePreview } from "./usePreview";
 import { PhotoLayer } from "./PhotoLayer";
 import "./style.css";
 
-type Sample = { name: string; count: number };
+type Sample = { name: string; title: string; format: string };
 type Job = {
   state: string;
   done?: number;
@@ -40,7 +41,7 @@ type Job = {
   error?: string;
   name?: string;
 };
-type PickTool = "center" | "radius" | "marker1" | "marker2" | "sample";
+type PickTool = "center" | "radius" | MarkerTool;
 type Tool = PickTool | "erase" | "pan" | "point" | "polyline";
 const percentage = (n: number | undefined) =>
   n === undefined ? "—" : Math.round(n * 100) + "%";
@@ -234,12 +235,25 @@ function App() {
     video
       ? "+" + (value * 2).toLocaleString("ru-RU", { maximumFractionDigits: 2 })
       : value.toLocaleString("ru-RU") + " б.";
-  function withoutSample() {
+  const [editingFrame, setEditingFrame] = useState<Frame>();
+  function revealViewer() {
+    if (window.matchMedia("(max-width:810px)").matches)
+      document.querySelector(".center")?.scrollIntoView({ block: "start" });
+  }
+  function openGeometry(f: Frame) {
+    setSelection("");
+    setGuides(true);
+    chooseFrame(f, "original");
+    setEditingFrame(f);
+  }
+  function withoutSample(secondary = false) {
     const next = { ...settings.overrides };
-    const name = settings.video_marker;
+    const name = secondary
+      ? settings.video_secondary_sample
+      : settings.video_marker;
     if (name && next[name]) {
       const key = { ...next[name] };
-      delete key.marker2;
+      delete key[secondary ? "marker1" : "marker2"];
       if (Object.keys(key).length) next[name] = key;
       else delete next[name];
     }
@@ -427,7 +441,7 @@ function App() {
   );
   useEffect(() => {
     api<Sample[]>("/api/samples")
-      .then(setSamples)
+      .then((items) => setSamples(items.filter((item) => item.format)))
       .catch((e) => setError(e.message));
   }, []);
   const edited = result && objects !== result.objects;
@@ -478,6 +492,7 @@ function App() {
   }
   function load(id: string, r: Result, name: string, keepFrame: boolean) {
     setJobId(id);
+    revealViewer();
     setOnlyMoving(true);
     setShowSpots(false);
     setShowOptics(false);
@@ -537,12 +552,18 @@ function App() {
     setBusy(true);
     setError("");
     setJob({ state: "queued" });
+    if (window.matchMedia("(max-width:810px)").matches) window.scrollTo(0, 0);
     form.append(
       "settings",
       JSON.stringify(
         path.includes("/reanalyze")
           ? settings
-          : { ...settings, overrides: {}, video_marker: "" },
+          : {
+              ...settings,
+              overrides: {},
+              video_marker: "",
+              video_secondary_sample: "",
+            },
       ),
     );
     try {
@@ -640,6 +661,7 @@ function App() {
   }
   useEffect(() => {
     function step(e: KeyboardEvent) {
+      if (editingFrame || busy) return;
       if (
         !result ||
         (e.target as Element)?.closest("input,select,textarea") ||
@@ -714,10 +736,12 @@ function App() {
     tool === "radius" ||
     tool === "marker1" ||
     tool === "marker2" ||
-    tool === "sample";
+    tool === "sample" ||
+    tool === "sampleSecondary";
   const erasing = (shift || tool === "erase") && canDraw && overlay;
   useEffect(() => {
     function keyDown(e: KeyboardEvent) {
+      if (editingFrame) return;
       if (e.key === "Shift") setShift(true);
       if (
         busy ||
@@ -840,8 +864,12 @@ function App() {
       ? frame?.ellipse
       : null;
   const markers = [
-    override?.marker1 ?? frame?.markers?.[0],
-    override?.marker2 ?? frame?.markers?.[1],
+    video && settings.video_marker_count === 1
+      ? null
+      : (override?.marker1 ?? frame?.markers?.[0]),
+    !video && settings.photo_marker_count === 1
+      ? null
+      : (override?.marker2 ?? frame?.markers?.[1]),
   ];
   function handleClick(e: React.MouseEvent<SVGSVGElement>) {
     if (
@@ -875,13 +903,17 @@ function App() {
         (radius <= 10 || radius > Math.max(frame.width, frame.height))
       )
         return;
-      if (video && tool === "sample") {
-        const key = { ...override, marker2: [x, y] as XY };
+      if (video && (tool === "sample" || tool === "sampleSecondary")) {
+        const secondary = tool === "sampleSecondary";
+        const key = {
+          ...override,
+          [secondary ? "marker1" : "marker2"]: [x, y] as XY,
+        };
         delete key.rotation;
         setSettings({
           ...settings,
-          video_marker: frame.name,
-          overrides: { ...withoutSample(), [frame.name]: key },
+          [secondary ? "video_secondary_sample" : "video_marker"]: frame.name,
+          overrides: { ...withoutSample(secondary), [frame.name]: key },
         });
         setTool("pan");
         return;
@@ -893,7 +925,8 @@ function App() {
             ? { radius }
             : { [tool]: [x, y] };
       const key = { ...override, ...change };
-      if (video && tool === "marker2") delete key.rotation;
+      if (video && (tool === "marker2" || tool === "marker1"))
+        delete key.rotation;
       update("overrides", {
         ...settings.overrides,
         [frame.name]: key,
@@ -1014,16 +1047,6 @@ function App() {
       dragging.current = null;
     }, 0);
   }
-  function setOverride(
-    key: "cx" | "cy" | "radius" | "rotation" | "excluded",
-    value: number | boolean,
-  ) {
-    if (!frame) return;
-    update("overrides", {
-      ...settings.overrides,
-      [frame.name]: { ...settings.overrides[frame.name], [key]: value },
-    });
-  }
   const qualityLabels: Record<string, string> = {
     estimated: "Автосовмещение",
     review: "Уточните метки и край",
@@ -1035,18 +1058,27 @@ function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="lens-icon">
-            <i />
-          </span>
-          <div>
-            <strong>LensMap</strong>
-            <small>OPTICAL SURFACE INSPECTION</small>
-          </div>
+          <svg
+            width="34"
+            height="34"
+            aria-hidden="true"
+            viewBox="-18 -18 36 36"
+          >
+            {Array.from({ length: 6 }, (_, i) => (
+              <path
+                key={i}
+                transform={"rotate(" + i * 60 + ")"}
+                fill="currentColor"
+                stroke="#08090a"
+                strokeWidth={0.85}
+                d="M-8.5 -14.72 A17 17 0 0 1 8.5 -14.72 L2.9 -5 H-14.11 Z"
+              />
+            ))}
+          </svg>
+          <strong>LensMap</strong>
         </div>
         <div className="project-name">
-          <span className="muted">Серия</span>
           <b>{title || "Новая инспекция"}</b>
-          {result && <span className="tag">{result.frames.length} кадров</span>}
         </div>
         <div className="header-actions">
           {result && (
@@ -1104,192 +1136,156 @@ function App() {
         </div>
       )}
       <main className="workspace" inert={busy}>
-        <aside className="left pane">
+        <aside id="sources" className="left pane" aria-label="Видео и кадры">
           <div className="pane-head">
-            <span>ИСТОЧНИКИ</span>
+            <span>ЭТАЛОННЫЕ ВИДЕО</span>
+          </div>
+          <div className="sample-list">
+            {samples.map((s) => (
+              <button
+                disabled={busy}
+                key={s.name}
+                title={s.name}
+                onClick={() => {
+                  const f = new FormData();
+                  f.append("name", s.name);
+                  process("/api/sample", f);
+                }}
+              >
+                <i>
+                  <Icon name="play" />
+                </i>
+                <span>{s.title}</span>
+                <small>{s.format}</small>
+              </button>
+            ))}
+            {!samples.length && (
+              <p>Добавьте ролики в samples/video или откройте свой файл.</p>
+            )}
+          </div>
+          <div className="pane-head frames-title">
+            <span>КАДРЫ</span>
             <span>{result?.frames.length ?? 0}</span>
           </div>
-          {samples.length > 0 && (
-            <details open={!result}>
-              <summary>Эталонные серии</summary>
-              <div className="sample-list">
-                {samples.map((s) => (
+          <div className="frames">
+            {result?.frames.map((f, i) => {
+              const label = video ? "№" + f.index : f.name;
+              const status =
+                f.quality === "review" && video
+                  ? "Угол восстановлен"
+                  : qualityLabels[f.quality];
+              return (
+                <div
+                  key={f.id}
+                  className={"frame-row " + (f.id === frameId ? "current" : "")}
+                >
                   <button
-                    disabled={busy}
-                    key={s.name}
+                    className="frame"
+                    aria-current={f.id === frameId ? "true" : undefined}
+                    title={status + " · отметок " + (frameCounts[f.id] ?? 0)}
                     onClick={() => {
-                      const f = new FormData();
-                      f.append("name", s.name);
-                      process("/api/sample", f);
+                      chooseFrame(f);
+                      revealViewer();
                     }}
                   >
-                    <span>{s.name}</span>
-                    <small>{s.count} фото →</small>
+                    {f.images.original ? (
+                      <img
+                        loading="lazy"
+                        src={asset(
+                          jobId,
+                          f.images.thumbnail ?? f.images.original,
+                        )}
+                        alt=""
+                      />
+                    ) : (
+                      <div className="missing-thumbnail">!</div>
+                    )}
+                    <div>
+                      <b>
+                        {f.id === referenceId && "★ "}
+                        {label}
+                      </b>
+                      <small>
+                        {showingPreview && f.id === frameId
+                          ? "Проба · " + scoped.length
+                          : video
+                            ? f.seconds?.toFixed(2) +
+                              " с · " +
+                              f.rotation?.toFixed(1) +
+                              "°"
+                            : "№" +
+                              (i + 1) +
+                              " · " +
+                              (frameCounts[f.id] ?? 0) +
+                              " отметок"}
+                      </small>
+                    </div>
+                    <i
+                      aria-label={status}
+                      title={status}
+                      className={"frame-dot " + f.quality}
+                    />
                   </button>
-                ))}
-              </div>
-            </details>
-          )}
-          {result && reference && (
-            <div className="reference-controls">
-              <label>
-                Эталонное фото
-                <select
-                  aria-label="Эталонное фото"
-                  value={reference.id}
-                  onChange={(e) => {
-                    const next = result.frames.find(
-                      (f) => f.id === e.target.value,
-                    );
-                    if (next) showReference(next);
-                  }}
-                >
-                  {result.frames
-                    .filter((f) => f.matrix)
-                    .map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-            </div>
-          )}
-          <div className="pane-head frames-title">
-            <span>КАДРЫ ← →</span>
-            <span>
-              {result?.frames.filter((f) => f.matrix).length ?? 0} совмещено
-            </span>
-          </div>
-          <div className="frames">
-            {result?.frames.map((f, i) => (
-              <button
-                className={"frame " + (f.id === frameId ? "active" : "")}
-                key={f.id}
-                onClick={() => chooseFrame(f)}
-              >
-                {f.images.original ? (
-                  <img
-                    loading="lazy"
-                    src={asset(jobId, f.images.thumbnail ?? f.images.original)}
-                    alt=""
-                  />
-                ) : (
-                  <div className="missing-thumbnail">!</div>
-                )}
-                <div>
-                  <b>
-                    {video
-                      ? `№${f.index} · ${f.seconds?.toFixed(2)} с · ${f.rotation?.toFixed(1)}°`
-                      : `${String(i + 1).padStart(2, "0")} · ${f.name}`}
-                  </b>
-                  <small
-                    className={
-                      f.quality === "review"
-                        ? "warn"
-                        : f.quality === "excluded"
-                          ? "danger"
-                          : ""
-                    }
+                  <button
+                    className="frame-settings"
+                    title={"Настройки кадра " + label}
+                    aria-label={"Настройки кадра " + label}
+                    onClick={() => openGeometry(f)}
                   >
-                    {f.id === referenceId && "★ "}
-                    {video && f.quality === "review"
-                      ? "Угол восстановлен"
-                      : qualityLabels[f.quality]}
-                  </small>
-                  <small>
-                    {showingPreview && f.id === frameId
-                      ? "Проба · " + scoped.length
-                      : "Отметок · " + (frameCounts[f.id] ?? 0)}
-                  </small>
+                    <Icon name="settings" />
+                  </button>
                 </div>
-              </button>
-            )) ?? (
+              );
+            }) ?? (
               <p className="empty-copy">
-                Загрузите фотографии или выберите серию из проекта.
+                Выберите эталонное видео или загрузите свою серию.
               </p>
             )}
           </div>
-          {frame && (
-            <details className="geometry-panel">
-              <summary>Геометрия кадра</summary>
-              <p className="muted small">
-                Проверьте контур и маркеры перед совмещением. Значения в
-                пикселях оригинала.
-              </p>
-              <button
-                onClick={() => {
-                  setGuides(true);
-                  chooseFrame(frame, video ? "original" : "boundary");
-                }}
-              >
-                Показать границу
-              </button>
-              <div className="input-grid">
-                {(["cx", "cy", "radius", "rotation"] as const).map((k) => (
-                  <label key={k}>
-                    {
-                      {
-                        cx: "Центр X",
-                        cy: "Центр Y",
-                        radius: "Радиус",
-                        rotation: "Поворот, °",
-                      }[k]
-                    }
-                    <input
-                      type="number"
-                      value={
-                        settings.overrides[frame.name]?.[k] ??
-                        (frame[k] == null
-                          ? ""
-                          : Math.round(frame[k]! * 10) / 10)
-                      }
-                      onChange={(e) => setOverride(k, Number(e.target.value))}
-                    />
-                  </label>
-                ))}
-              </div>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={settings.overrides[frame.name]?.excluded ?? false}
-                  onChange={(e) => setOverride("excluded", e.target.checked)}
-                />{" "}
-                Исключить кадр
-              </label>
-              <button
-                className="subtle"
-                onClick={() => {
-                  const next = { ...settings.overrides };
-                  delete next[frame.name];
-                  setSettings({
-                    ...settings,
-                    overrides: next,
-                    video_marker:
-                      settings.video_marker === frame.name
-                        ? ""
-                        : settings.video_marker,
-                  });
-                }}
-              >
-                Сбросить коррекцию
-              </button>
-              {!video && (
-                <p className="small muted">
-                  {sourceLabel(frame)} · расхождение меток{" "}
-                  {frame.marker_disagreement == null
-                    ? "—"
-                    : Math.round(frame.marker_disagreement) + "°"}
-                </p>
-              )}
-              {frame.error && <p className="danger">{frame.error}</p>}
-            </details>
+          {editingFrame && (
+            <FrameDialog
+              frame={editingFrame}
+              initial={settings.overrides[editingFrame.name]}
+              onClose={() => setEditingFrame(undefined)}
+              onSave={(value) => {
+                const name = editingFrame.name;
+                const overrides = { ...settings.overrides };
+                if (Object.keys(value).length) overrides[name] = value;
+                else delete overrides[name];
+                setSettings({
+                  ...settings,
+                  overrides,
+                  video_marker:
+                    settings.video_marker === name && !value.marker2
+                      ? ""
+                      : settings.video_marker,
+                  video_secondary_sample:
+                    settings.video_secondary_sample === name && !value.marker1
+                      ? ""
+                      : settings.video_secondary_sample,
+                });
+                setEditingFrame(undefined);
+                revealViewer();
+              }}
+            />
           )}
         </aside>
-        <section className="center">
+        <section className="center" id="viewer">
+          <nav className="mobile-jump" aria-label="Разделы осмотра">
+            <a href="#sources">
+              {result ? "Видео и кадры" : "Эталонные видео"}
+            </a>
+            <a href="#results">Результаты и метки</a>
+          </nav>
           <div className="viewbar">
             <div className="tabs">
-              {["summary", "map", "original", "aligned"].map((s) => (
+              {[
+                "summary",
+                "map",
+                ...(video ? ["usable_coverage"] : []),
+                "original",
+                "aligned",
+              ].map((s) => (
                 <button
                   key={s}
                   className={
@@ -1307,6 +1303,11 @@ function App() {
                       return;
                     }
                     changeView(s);
+                    if (s === "usable_coverage") {
+                      setZoom(1);
+                      setPan([500, 500]);
+                      setSelection("");
+                    }
                     if (s === "map") {
                       setOverlay(true);
                       if (!frame?.matrix && reference) setFrameId(reference.id);
@@ -1315,13 +1316,14 @@ function App() {
                     setTool("pan");
                   }}
                 >
-                  {stages[s]}
+                  {s === "usable_coverage" ? "Покрытие" : stages[s]}
                 </button>
               ))}
             </div>
             <select
               aria-label="Промежуточные результаты"
               value={
+                (video && stage === "usable_coverage") ||
                 ["summary", "map", "original", "aligned"].includes(stage)
                   ? ""
                   : stage
@@ -1352,9 +1354,12 @@ function App() {
               ]
                 .filter(
                   (k) =>
-                    frame?.images[k] ||
-                    (k !== "usable" &&
-                      result?.images[k === "usable_coverage" ? "usable" : k]),
+                    !(video && k === "usable_coverage") &&
+                    (frame?.images[k] ||
+                      (k !== "usable" &&
+                        result?.images[
+                          k === "usable_coverage" ? "usable" : k
+                        ])),
                 )
                 .map((k) => (
                   <option key={k} value={k}>
@@ -1373,7 +1378,8 @@ function App() {
                   setDraft([]);
                 }}
               >
-                ↖ Выбор
+                <Icon name="pan" />
+                Выбор
               </button>
               <button
                 aria-keyshortcuts="L"
@@ -1387,7 +1393,8 @@ function App() {
                   setDraft([]);
                 }}
               >
-                ╱ Линия
+                <Icon name="line" />
+                Линия
               </button>
               <button
                 aria-keyshortcuts="P"
@@ -1401,7 +1408,8 @@ function App() {
                   setDraft([]);
                 }}
               >
-                • Точка
+                <Icon name="point" />
+                Точка
               </button>
               <button
                 title="Ластик · E или удерживайте Shift"
@@ -1413,6 +1421,7 @@ function App() {
                   setOverlay(true);
                 }}
               >
+                <Icon name="erase" />
                 Ластик
               </button>
               <button
@@ -1427,8 +1436,11 @@ function App() {
               </button>
             </div>
             <div className="tool-group">
-              <button onClick={() => setZoom((z) => Math.max(1, z / 1.25))}>
-                −
+              <button
+                aria-label="Уменьшить"
+                onClick={() => setZoom((z) => Math.max(1, z / 1.25))}
+              >
+                <Icon name="minus" />
               </button>
               <button
                 onClick={() => {
@@ -1438,8 +1450,11 @@ function App() {
               >
                 {Math.round(zoom * 100)}%
               </button>
-              <button onClick={() => setZoom((z) => Math.min(16, z * 1.25))}>
-                ＋
+              <button
+                aria-label="Увеличить"
+                onClick={() => setZoom((z) => Math.min(16, z * 1.25))}
+              >
+                <Icon name="plus" />
               </button>
             </div>
             <label className="check">
@@ -1500,40 +1515,6 @@ function App() {
               )}
             </div>
           )}
-          {result && imagePath && (
-            <div className="adjust">
-              <label>
-                Яркость <output>{brightness}%</output>
-                <input
-                  aria-label="Яркость"
-                  type="range"
-                  min="50"
-                  max="400"
-                  value={brightness}
-                  onChange={(e) => setBrightness(+e.target.value)}
-                />
-              </label>
-              <label>
-                Контраст <output>{contrast}%</output>
-                <input
-                  aria-label="Контраст"
-                  type="range"
-                  min="50"
-                  max="250"
-                  value={contrast}
-                  onChange={(e) => setContrast(+e.target.value)}
-                />
-              </label>
-              <button
-                onClick={() => {
-                  setBrightness(100);
-                  setContrast(100);
-                }}
-              >
-                Сброс
-              </button>
-            </div>
-          )}
           {stage === "original" && frame?.width && (
             <div className="adjust">
               <label>
@@ -1544,100 +1525,37 @@ function App() {
                 />
                 {sourceLabel(frame)}
               </label>
-              {(["center", "radius", "marker1", "marker2"] as const).map(
-                (key, i) =>
-                  video && key === "marker1" ? null : (
-                    <button
-                      key={key}
-                      className={tool === key ? "active" : ""}
-                      onClick={() => {
-                        setGuides(true);
-                        setTool(tool === key ? "pan" : key);
-                        setDraft([]);
-                      }}
-                    >
-                      {i >= 2 && (
-                        <i
-                          style={{
-                            background:
-                              i === 2
-                                ? settings.orange_color
-                                : settings.blue_color,
-                          }}
-                        />
-                      )}
-                      {video && i === 3
-                        ? settings.video_marker === frame.name
-                          ? "Сместить образец"
-                          : "Поправить здесь"
-                        : ["Центр", "Край", "Метка 1", "Метка 2"][i]}
-                      {i >= 2 && !markers[i - 2] ? " ?" : ""}
-                    </button>
-                  ),
-              )}
-              {video && (
-                <>
-                  <button
-                    className={tool === "sample" ? "active" : ""}
-                    onClick={() => {
-                      setGuides(true);
-                      setTool(tool === "sample" ? "pan" : "sample");
-                      setDraft([]);
-                    }}
-                  >
-                    Метка для всего видео
-                  </button>
-                  {settings.video_marker && (
-                    <button
-                      title="Убрать образец и вернуться к поиску по цвету"
-                      onClick={() =>
-                        setSettings({
-                          ...settings,
-                          overrides: withoutSample(),
-                          video_marker: "",
-                        })
-                      }
-                    >
-                      Убрать образец №{Number(settings.video_marker.slice(6))} ×
-                    </button>
-                  )}
-                </>
-              )}
-              {geometryChanged && (
+              {(["center", "radius"] as const).map((key, i) => (
                 <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={() =>
-                    process("/api/runs/" + jobId + "/reanalyze", new FormData())
-                  }
+                  key={key}
+                  className={tool === key ? "active" : ""}
+                  onClick={() => {
+                    setGuides(true);
+                    setTool(tool === key ? "pan" : key);
+                    setDraft([]);
+                  }}
                 >
-                  Пересчитать серию
+                  {["Центр", "Край"][i]}
                 </button>
+              ))}
+              <button
+                className="frame-settings"
+                onClick={() => openGeometry(frame)}
+                title="Настройки текущего кадра"
+                aria-label="Настройки текущего кадра"
+              >
+                <Icon name="settings" />
+              </button>
+              {picking && (
+                <small>
+                  {tool === "sample" || tool === "sampleSecondary"
+                    ? "Щёлкните внутри метки для всего видео"
+                    : tool === "marker1" || tool === "marker2"
+                      ? "Укажите метку на этом кадре"
+                      : "Укажите положение на снимке"}
+                </small>
               )}
-              <small>
-                {tool === "sample"
-                  ? "Щёлкните внутри метки на оправе, затем пересчитайте видео"
-                  : video && tool === "marker2"
-                    ? settings.video_marker === frame.name
-                      ? "Сдвиг изменит образец для всего видео"
-                      : "Укажите ту же метку для поправки угла рядом с этим кадром"
-                    : picking
-                      ? "Укажите положение на снимке"
-                      : dirty
-                        ? showingPreview
-                          ? "Предпросмотр кадра"
-                          : "Исходная разметка"
-                        : "Для исправления выберите инструмент"}
-              </small>
             </div>
-          )}
-          {video && frame && (
-            <Timeline
-              video={video}
-              frame={frame}
-              settings={settings}
-              seek={seek}
-            />
           )}
           <div
             className={"canvas-area " + (tool !== "pan" ? "drawing" : "")}
@@ -1656,7 +1574,7 @@ function App() {
                 <p>
                   Добавьте видео вращения или фотографии
                   <br />
-                  или выберите готовую серию слева.
+                  или выберите эталонное видео слева.
                 </p>
                 <button
                   className="primary"
@@ -1716,8 +1634,8 @@ function App() {
                       pointerEvents="none"
                       transform={`translate(${ox} ${oy}) scale(${scale})`}
                       fill="none"
-                      stroke="#74e8ba"
-                      strokeWidth={1.5 / scale / zoom}
+                      stroke="#46e6ed"
+                      strokeWidth={2.4 / scale / zoom}
                     >
                       <ellipse
                         cx={cx}
@@ -1738,6 +1656,13 @@ function App() {
                           m && (
                             <g
                               key={i}
+                              strokeDasharray={
+                                video &&
+                                frame.marker_sources?.[i] === "interpolated" &&
+                                !override?.[i === 0 ? "marker1" : "marker2"]
+                                  ? "8 5"
+                                  : undefined
+                              }
                               stroke={
                                 i === 0
                                   ? settings.orange_color
@@ -1747,19 +1672,19 @@ function App() {
                               <circle
                                 cx={m[0]}
                                 cy={m[1]}
-                                r={18 / scale}
-                                strokeWidth={3 / scale}
+                                r={18 / scale / zoom}
+                                strokeWidth={3 / scale / zoom}
                               />
                               <text
                                 x={m[0]}
-                                y={m[1] + 6 / scale}
+                                y={m[1] + 6 / scale / zoom}
                                 textAnchor="middle"
                                 fill="white"
                                 stroke="black"
                                 paintOrder="stroke"
-                                fontSize={18 / scale}
+                                fontSize={18 / scale / zoom}
                               >
-                                {video ? "М" : i + 1}
+                                {video ? 2 - i : i + 1}
                               </text>
                             </g>
                           ),
@@ -1882,6 +1807,14 @@ function App() {
               </div>
             )}
           </div>
+          {video && frame && (
+            <Timeline
+              video={video}
+              frame={frame}
+              settings={settings}
+              seek={seek}
+            />
+          )}
           <div className="statusbar">
             <span>
               {result
@@ -1908,17 +1841,136 @@ function App() {
             </span>
           </div>
         </section>
-        <aside className="right pane">
+        <aside
+          id="results"
+          className="right pane"
+          aria-label="Результаты и настройки"
+        >
           <div className="pane-head">
-            <span>
-              {showingPreview
-                ? "ПРЕДПРОСМОТР"
-                : perFrame
-                  ? "ОТМЕТКИ КАДРА"
-                  : "ИТОГ СЕРИИ"}
-            </span>
-            <strong className="total">{scoped.length}</strong>
+            <span>РЕЗУЛЬТАТЫ ОСМОТРА</span>
+            <a className="back-viewer" href="#viewer">
+              К кадру ↑
+            </a>
           </div>
+          {showingPreview && <small>Предпросмотр кадра</small>}
+          <div className="category-list">
+            {categories.map((c) => (
+              <div className="category-row" key={c}>
+                <input
+                  aria-label={"Цвет " + labels[c]}
+                  type="color"
+                  value={settings.colors[c]}
+                  onChange={(e) =>
+                    update("colors", {
+                      ...settings.colors,
+                      [c]: e.target.value,
+                    })
+                  }
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={visible.has(c)}
+                    onChange={() =>
+                      setVisible((prev) => {
+                        const next = new Set(prev);
+                        next.has(c) ? next.delete(c) : next.add(c);
+                        return next;
+                      })
+                    }
+                  />
+                  <span>{labels[c]}</span>
+                </label>
+                <b>{count[c] ?? 0}</b>
+              </div>
+            ))}
+          </div>
+          <MarkerPanel
+            frame={frame}
+            settings={settings}
+            video={!result || !!video}
+            markers={markers}
+            tool={tool}
+            colors={video?.marker_colors}
+            change={(patch) => {
+              setTool("pan");
+              setSettings((prev) => ({ ...prev, ...patch }));
+            }}
+            pick={(key) => {
+              if (!frame) return;
+              chooseFrame(frame, "original");
+              revealViewer();
+              setGuides(true);
+              setTool(tool === key ? "pan" : key);
+              setSelection("");
+            }}
+            clearSample={(secondary) =>
+              setSettings({
+                ...settings,
+                overrides: withoutSample(secondary),
+                [secondary ? "video_secondary_sample" : "video_marker"]: "",
+              })
+            }
+          />
+          {geometryChanged && (
+            <div className="pending-settings">
+              <small>
+                Показан предыдущий расчёт. Примените изменения к серии.
+              </small>
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() =>
+                  process("/api/runs/" + jobId + "/reanalyze", new FormData())
+                }
+              >
+                Пересчитать серию
+              </button>
+              <button
+                onClick={() => {
+                  if (applied)
+                    setSettings({ ...applied, colors: settings.colors });
+                  setTool("pan");
+                }}
+              >
+                Отменить настройки
+              </button>
+            </div>
+          )}
+          {result && imagePath && (
+            <div className="display-settings">
+              <label>
+                Яркость <output>{brightness}%</output>
+                <input
+                  aria-label="Яркость"
+                  type="range"
+                  min="50"
+                  max="400"
+                  value={brightness}
+                  onChange={(e) => setBrightness(+e.target.value)}
+                />
+              </label>
+              <label>
+                Контраст <output>{contrast}%</output>
+                <input
+                  aria-label="Контраст"
+                  type="range"
+                  min="50"
+                  max="250"
+                  value={contrast}
+                  onChange={(e) => setContrast(+e.target.value)}
+                />
+              </label>
+              <button
+                onClick={() => {
+                  setBrightness(100);
+                  setContrast(100);
+                }}
+              >
+                Сбросить яркость и контраст
+              </button>
+            </div>
+          )}
           {video && result && (
             <>
               <div className="video-report">
@@ -2110,38 +2162,33 @@ function App() {
               )}
             </>
           )}
-          <div className="category-list">
-            {categories.map((c) => (
-              <div className="category-row" key={c}>
-                <input
-                  aria-label={"Цвет " + labels[c]}
-                  type="color"
-                  value={settings.colors[c]}
-                  onChange={(e) =>
-                    update("colors", {
-                      ...settings.colors,
-                      [c]: e.target.value,
-                    })
-                  }
-                />
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={visible.has(c)}
-                    onChange={() =>
-                      setVisible((prev) => {
-                        const next = new Set(prev);
-                        next.has(c) ? next.delete(c) : next.add(c);
-                        return next;
-                      })
-                    }
-                  />
-                  <span>{labels[c]}</span>
-                </label>
-                <b>{count[c] ?? 0}</b>
-              </div>
-            ))}
-          </div>
+          {result && reference && (
+            <div className="reference-controls">
+              <label>
+                Основа итогового фото
+                <select
+                  aria-label="Основа итогового фото"
+                  value={reference.id}
+                  onChange={(e) => {
+                    const next = result.frames.find(
+                      (f) => f.id === e.target.value,
+                    );
+                    if (next) showReference(next);
+                  }}
+                >
+                  {result.frames
+                    .filter((f) => f.matrix)
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {video
+                          ? "№" + f.index + " · " + f.seconds?.toFixed(2) + " с"
+                          : f.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </div>
+          )}
           {stage === "summary" && reference && (
             <div className="source-layers">
               <label>
@@ -2448,7 +2495,7 @@ function App() {
             Проверяем соседние пиксели исходника и разброс яркости вокруг точки.
             Отключите для сравнения.
           </p>
-          {dirty && (
+          {dirty && !geometryChanged && (
             <div className="preview-note" role="status">
               {previewEnabled
                 ? (preview?.error ??
@@ -2480,9 +2527,7 @@ function App() {
                   ) : (
                     "Считаю выбранный кадр…"
                   )))
-                : geometryChanged
-                  ? "Для новых настроек нужен пересчёт серии."
-                  : "Для предпросмотра откройте кадр с метками."}
+                : "Для предпросмотра откройте кадр с метками."}
               <button
                 className="analyze primary"
                 disabled={busy}
@@ -2536,69 +2581,7 @@ function App() {
             </details>
           )}
           <details>
-            <summary>Метки, границы и блики</summary>
-            <p className="muted small">
-              {video
-                ? "По умолчанию ищем выбранный цвет в полосе вокруг стекла. Сравниваем кадры, ослабляем неподвижный цвет и следим за плавным поворотом. Форма может быть любой. Проверьте, что крестик идёт по оправе, а не по отражению."
-                : "Задайте цвета для серии. Если оттенок изменился на одном кадре, укажите метку прямо на снимке."}
-            </p>
-            {video && (
-              <p>
-                На вкладке «Кадр» нажмите «Метка для всего видео» и щёлкните
-                внутри точки или ленты. Берём цвет и расстояние до центра. Для
-                серых меток ищем светлое или тёмное пятно. «Поправить здесь»
-                уточняет угол в соседних кадрах. Затем пересчитайте серию.
-              </p>
-            )}
-            {video && settings.video_marker ? (
-              <p>
-                Образец с кадра {Number(settings.video_marker.slice(6))}. Чтобы
-                вернуться к поиску по цвету, уберите образец на вкладке «Кадр».
-              </p>
-            ) : (
-              <div className="marker-settings">
-                {(["orange", "blue"] as const).map((k) =>
-                  video && k === "orange" ? null : (
-                    <div className="marker-row" key={k}>
-                      <input
-                        type="color"
-                        aria-label={
-                          video
-                            ? "Цвет метки на оправе"
-                            : k === "orange"
-                              ? "Цвет метки 1"
-                              : "Цвет метки 2"
-                        }
-                        value={settings[`${k}_color`]}
-                        onChange={(e) => update(`${k}_color`, e.target.value)}
-                      />
-                      <span>
-                        {video
-                          ? "Цвет метки на оправе"
-                          : k === "orange"
-                            ? "Метка 1"
-                            : "Метка 2"}
-                      </span>
-                      {!video && (
-                        <>
-                          <input
-                            type="number"
-                            aria-label={
-                              k === "orange" ? "Угол метки 1" : "Угол метки 2"
-                            }
-                            value={settings[`${k}_angle`]}
-                            onChange={(e) =>
-                              update(`${k}_angle`, +e.target.value)
-                            }
-                          />
-                          °
-                        </>
-                      )}
-                    </div>
-                  ),
-                )}
-              </div>
-            )}
+            <summary>Границы и освещение</summary>
             {(
               [
                 ["marker_hue_tolerance", "Допуск оттенка", 5, 70, 1],

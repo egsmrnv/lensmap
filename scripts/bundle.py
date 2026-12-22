@@ -8,7 +8,7 @@ OUTPUT = ROOT / "runs" / "dist"
 
 
 def build():
-    wheel = OUTPUT / "lensmap_local-0.2.3-py3-none-any.whl"
+    wheel = OUTPUT / "lensmap_local-0.2.4-py3-none-any.whl"
     if not wheel.is_file() or not (ROOT / "frontend/dist/index.html").is_file():
         raise SystemExit("Build the web UI and the CLI wheel first. See README.md.")
     files = [
@@ -46,7 +46,7 @@ def build():
         "frontend/dist/assets/*.css",
     ):
         files.extend(sorted(ROOT.glob(pattern)))
-    destination = OUTPUT / "LensMap-0.2.3.zip"
+    destination = OUTPUT / "LensMap-0.2.4.zip"
     with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
         for f in files + [wheel]:
             archive.write(f, Path("LensMap") / f.relative_to(ROOT))

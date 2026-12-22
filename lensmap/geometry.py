@@ -88,11 +88,11 @@ def estimate(rgb, settings: Settings, filename):
     sh, sw = small.shape[:2]
     marker_sets = [
         marker_candidates(small, settings.orange_color, settings.marker_hue_tolerance),
-        marker_candidates(small, settings.blue_color, settings.marker_hue_tolerance),
+        marker_candidates(small, settings.blue_color, settings.marker_hue_tolerance) if settings.photo_marker_count == 2 else [],
     ]
     override = settings.overrides.get(filename, {})
     for index, key in enumerate(("marker1", "marker2")):
-        if key in override:
+        if index < settings.photo_marker_count and key in override:
             x, y = override[key]
             if not (0 <= x < w and 0 <= y < h):
                 raise ValueError(f"Invalid {key} for {filename}")

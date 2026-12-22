@@ -2,6 +2,7 @@ import type { Defect, Frame, Result, Settings } from "./types";
 
 export type VideoData = {
   file: string;
+  marker_colors?: number[][];
   decoded: number;
   selected: number;
   tracking: Record<string, number>;
@@ -10,7 +11,7 @@ export type VideoData = {
     precision: number | null;
     recall: number | null;
   };
-  trajectory: Required<
+  trajectory: (Required<
     Pick<
       Frame,
       | "index"
@@ -20,9 +21,11 @@ export type VideoData = {
       | "radius"
       | "rotation"
       | "markers"
+      | "marker_disagreement"
       | "marker_source"
     >
-  >[];
+  > &
+    Pick<Frame, "marker_sources">)[];
   tiles: { x: number; y: number; frame: string; score: number }[];
 };
 
@@ -47,7 +50,7 @@ export function atIndex(result: Result, index: number): Frame | undefined {
 
 const status = {
   manual: "Метка задана вручную",
-  tracked: "Метка найдена",
+  tracked: "Угол определён",
   interpolated: "Угол восстановлен",
   missing: "Метка потеряна",
 };
@@ -89,7 +92,9 @@ export function Timeline({
               : ""
           }
         >
-          {settings.overrides[frame.name]?.marker2
+          {settings.overrides[frame.name]?.marker2 ||
+          (settings.video_marker_count === 2 &&
+            settings.overrides[frame.name]?.marker1)
             ? "Метка задана вручную"
             : frame.marker_source && status[frame.marker_source]}
         </span>

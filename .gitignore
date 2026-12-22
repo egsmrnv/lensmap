@@ -9,3 +9,6 @@ output/playwright/
 
 *.egg-info/
 build/
+
+# Local video references (never include user media)
+/samples/video/

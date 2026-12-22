@@ -74,6 +74,10 @@ export type Settings = {
   min_signal: number;
   video_frames: number;
   video_marker: string;
+  video_marker_count: number;
+  photo_marker_count: number;
+  video_secondary_angle: number;
+  video_secondary_sample: string;
   filter_point_noise: boolean;
   colors: Record<Category, string>;
   overrides: Record<string, Override>;
@@ -92,6 +96,10 @@ export const defaults: Settings = {
   min_signal: 0,
   video_frames: 40,
   video_marker: "",
+  video_marker_count: 1,
+  photo_marker_count: 2,
+  video_secondary_angle: 180,
+  video_secondary_sample: "",
   filter_point_noise: true,
   overrides: {},
   colors: {
@@ -117,6 +125,7 @@ export type Frame = {
   matrix?: number[][] | null;
   ellipse?: { axes: XY; angle: number } | null;
   markers?: (XY | null)[];
+  marker_sources?: ("tracked" | "manual" | "interpolated" | "missing")[];
   marker_disagreement?: number | null;
   candidate_count: number;
   usable_fraction?: number;

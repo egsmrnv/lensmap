@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from lensmap.line_review import line_groups, map_candidates
+from lensmap.settings import Settings
 
 # Visible linear traces, not an exhaustive truth set or proof of surface damage.
 CONTROLS = {
@@ -51,7 +52,18 @@ svg{display:block;width:100%}line{stroke:#df98ff;stroke-width:1.8}
 
 
 def verify(data, old):
-    for key in ("frames", "settings", "counts", "usable_area_fraction"):
+    # Older one-marker baselines do not record the per-marker status.
+    if Settings(**data["settings"]) != Settings(**old["settings"]):
+        raise ValueError("Изменились настройки")
+    for frame, previous in zip(data["frames"], old["frames"], strict=True):
+        current = frame.copy()
+        if "marker_sources" not in previous:
+            current.pop("marker_sources", None)
+        if "marker_disagreement" not in previous and current.get("marker_disagreement") is None:
+            current.pop("marker_disagreement", None)
+        if current != previous:
+            raise ValueError(f"Изменилась привязка кадра {frame['id']}")
+    for key in ("counts", "usable_area_fraction"):
         if data[key] != old[key]:
             raise ValueError(f"Изменилось поле {key}")
     for new, before in zip(data["objects"], old["objects"], strict=True):

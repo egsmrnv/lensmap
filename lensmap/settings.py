@@ -23,17 +23,24 @@ class Settings:
     filter_point_noise: bool = True
     video_frames: int = 40
     video_marker: str = ""
+    video_marker_count: int = 1
+    video_secondary_sample: str = ""
+    video_secondary_angle: float = 180
+    photo_marker_count: int = 2
     colors: dict = field(default_factory=lambda: COLORS.copy())
     overrides: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        if self.video_marker:
-            if (
-                not isinstance(self.video_marker, str)
-                or not self.video_marker.startswith("video-")
-                or not self.video_marker[6:].isdigit()
-                or "marker2" not in self.overrides.get(self.video_marker, {})
-            ):
+        for count in (self.video_marker_count, self.photo_marker_count):
+            if type(count) is not int or count not in (1, 2):
+                raise ValueError("Выберите одну или две метки")
+        if type(self.video_secondary_angle) not in (int, float) or not 0 <= self.video_secondary_angle <= 360:
+            raise ValueError("Угол второй метки должен быть от 0 до 360°")
+        for name, key in ((self.video_marker, "marker2"), (self.video_secondary_sample, "marker1")):
+            if not isinstance(name, str) or (name and (
+                not name.startswith("video-") or not name[6:].isdigit()
+                or key not in self.overrides.get(name, {})
+            )):
                 raise ValueError("Укажите образец метки на кадре видео")
         if type(self.video_frames) is not int or not 4 <= self.video_frames <= 120:
             raise ValueError("video_frames must be between 4 and 120")

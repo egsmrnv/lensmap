@@ -72,10 +72,10 @@ def marker_profile(image, center, color):
     return gaussian_filter1d(profile, 4, mode="wrap"), strength.argmax(axis=1) + round(r * 0.61)
 
 
-def marker_sample(path, settings):
+def marker_sample(path, settings, secondary=False):
     """Read the clicked patch from the decoder, independent of display corrections."""
-    name = settings.video_marker
-    x, y = settings.overrides[name]["marker2"]
+    name = settings.video_secondary_sample if secondary else settings.video_marker
+    x, y = settings.overrides[name]["marker1" if secondary else "marker2"]
     for i, _, image, _ in decode(path):
         if name_for(i) != name:
             continue
@@ -159,13 +159,52 @@ def follow(profiles, anchor=None):
     return gaussian_filter1d(raw, 2), good
 
 
+def _trace(profiles, distances, local_profiles, sample, scale):
+    ticks = np.arange(len(profiles))
+    angles, good = follow(np.asarray(profiles), sample[0] if sample else None)
+    if local_profiles:
+        # Support alone is not a sighting of the chosen mark. Keep the angle
+        # estimate but exclude these frames from motion confirmation.
+        local = np.asarray(local_profiles)
+        local -= np.median(local, axis=0)
+        columns = np.rint(angles * 2).astype(int)
+        nearby = (columns[:, None] + np.arange(-5, 6)) % BINS
+        good &= np.take_along_axis(local, nearby, axis=1).max(axis=1) > 0.37
+    observed = np.array(distances)[ticks, np.rint(angles * 2).astype(int) % BINS]
+    # The same tape may appear reflected deep inside the glass.
+    typical = sample[2] if sample else np.median(observed[good]) if good.any() else 245
+    distance = median_filter(np.where(abs(observed - typical) < 22, observed, typical), 17)
+    if good.any():
+        distance = np.interp(ticks, ticks[good], distance[good])
+    return dict(angle=angles + 90 - 360 * math.floor((angles[0] + 90) / 360),
+                good=good, distance=distance / scale)
+
+
+def combine_tracks(primary, secondary, offset):
+    """Unwrap across zero and combine independent bearings in the primary reference."""
+    a = primary["angle"]
+    diff = (secondary["angle"] - offset - a + 180) % 360 - 180
+    both = primary["good"] & secondary["good"]
+    conflict = both & (np.abs(diff) > 12)
+    valid = (primary["good"] | secondary["good"]) & ~conflict
+    values = a + np.where(both, diff / 2, np.where(secondary["good"], diff, 0))
+    idx = np.flatnonzero(valid)
+    if idx.size:
+        observed = np.degrees(np.unwrap(np.radians(values[idx])))
+        values = np.interp(np.arange(len(a)), idx, observed + 360 * round((values[idx[0]] - observed[0]) / 360))
+    return values, valid, np.where(both, abs(diff), np.nan)
+
+
 def capture(path, settings, progress=None, previews=None):
-    profiles, distances, centers, times, focus, edges = [], [], {}, [], [], []
-    sample = marker_sample(path, settings) if settings.video_marker else None
-    local_profiles = []
-    color = None
-    if sample and np.ptp(sample[1]) >= 25:
-        color = "#" + bytes(sample[1][::-1].astype(np.uint8)).hex()
+    centers, times, focus, edges = {}, [], [], []
+    channels = []
+    for secondary in range(settings.video_marker_count):
+        sample_name = settings.video_secondary_sample if secondary else settings.video_marker
+        sample = marker_sample(path, settings, secondary) if sample_name else None
+        color = settings.orange_color if secondary else settings.blue_color
+        if sample:
+            color = "#" + bytes(sample[1][::-1].astype(np.uint8)).hex() if np.ptp(sample[1]) >= 25 else None
+        channels.append((sample, color, [], [], []))
     for i, t, image, count in decode(path):
         if progress and i % 10 == 0:
             progress(i, count or i + 1, "Движение метки")
@@ -184,54 +223,50 @@ def capture(path, settings, progress=None, previews=None):
                 gray, (270, 360), tuple(center), 270, cv2.INTER_LINEAR | cv2.WARP_FILL_OUTLIERS
             )
             edges.append(np.abs(polar[:, 2:].astype(float) - polar[:, :-2]).mean(0))
-        if sample:
-            profile, distance = sampled_profile(small, center, sample[1], sample[2])
-            # A second image of the tape can survive clipping of the rim. Use
-            # it as weak angular support, never as the radius of the marker.
-            if color:
-                local_profiles.append(profile.copy())
-                support, _ = marker_profile(small, center, color)
-                profile += 0.42 * support
-        else:
-            profile, distance = marker_profile(small, center, settings.blue_color)
-        profiles.append(profile)
-        distances.append(distance)
+        for sample, color, profiles, distances, local_profiles in channels:
+            if sample:
+                profile, distance = sampled_profile(small, center, sample[1], sample[2])
+                if color:
+                    # A reflected copy can support the angle, never its own detection.
+                    local_profiles.append(profile.copy())
+                    support, _ = marker_profile(small, center, color)
+                    profile += 0.42 * support
+            else:
+                profile, distance = marker_profile(small, center, color)
+            profiles.append(profile)
+            distances.append(distance)
         times.append(t)
         x, y = np.rint(center).astype(int)
         roi = gray[y - 136 : y + 136, x - 136 : x + 136]
         focus.append(float(np.mean(np.minimum(np.abs(cv2.Laplacian(roi, cv2.CV_32F)), 25))))
     ticks = np.arange(len(times))
     xy = np.array([np.interp(ticks, list(centers), values) for values in zip(*centers.values())]).T
-    angles, good = follow(np.asarray(profiles), sample[0] if sample else None)
-    if local_profiles:
-        # Support alone is not a sighting of the chosen mark. Keep the angle
-        # estimate but exclude these frames from motion confirmation.
-        local = np.asarray(local_profiles)
-        local -= np.median(local, axis=0)
-        columns = np.rint(angles * 2).astype(int)
-        nearby = (columns[:, None] + np.arange(-5, 6)) % BINS
-        good &= np.take_along_axis(local, nearby, axis=1).max(axis=1) > 0.37
+    tracks = []
+    for sample, color, profiles, distances, local_profiles in channels:
+        track = _trace(profiles, distances, local_profiles, sample, scale)
+        track["rgb"] = sample[1][::-1].tolist() if sample else list(bytes.fromhex(color[1:]))
+        tracks.append(track)
+    angles, good = tracks[0]["angle"], tracks[0]["good"]
+    disagreement = np.full(len(times), np.nan)
+    if len(tracks) == 2:
+        angles, good, disagreement = combine_tracks(*tracks, settings.video_secondary_angle)
     # Use the inner strong edge at the start of a bank of mechanical rings.
     energy = np.median(edges, axis=0)
     band = np.arange(145, 221)
     prior = 270 * settings.radius_ratio
     strength = energy[band - 1] * np.exp(-0.5 * ((band - prior) / 26) ** 2)
     radius = int(band[strength.argmax()]) if strength.max() > 4 else round(prior)
-    observed = np.array(distances)[ticks, np.rint(angles * 2).astype(int) % BINS]
-    # The same tape may appear reflected deep inside the glass.
-    typical = sample[2] if sample else np.median(observed[good]) if good.any() else 245
-    distance = median_filter(np.where(abs(observed - typical) < 22, observed, typical), 17)
-    if good.any():
-        distance = np.interp(ticks, ticks[good], distance[good])
     return {
         "width": w,
         "height": h,
-        "marker_rgb": sample[1][::-1].tolist() if sample else list(bytes.fromhex(settings.blue_color[1:])),
+        "marker_rgb": tracks[0]["rgb"],
+        "tracks": tracks,
+        "disagreement": disagreement,
         "seconds": times,
         "xy": xy / scale,
-        "angle": angles + 90 - 360 * math.floor((angles[0] + 90) / 360),
+        "angle": angles,
         "good": good,
-        "distance": distance / scale,
+        "distance": tracks[0]["distance"],
         "radius": radius / scale,
         "focus": focus,
     }
@@ -259,13 +294,27 @@ def register(track, settings):
         for field, v in zip(("cx", "cy", "radius"), (*track["xy"].T, np.full(n, track["radius"])))
     ]
     anchors, distances = {}, {}
+    tracks = track.get("tracks", [track])
+    keys_used = [("marker2", 0), ("marker1", settings.video_secondary_angle)][:len(tracks)]
     for i, k in keys.items():
-        if "marker2" in k:
-            x, y = k["marker2"]
-            distances[i] = math.hypot(x - cx[i], y - cy[i])
-            if distances[i] < 5:
+        bearings = []
+        for field, offset in keys_used:
+            if field not in k:
+                continue
+            x, y = k[field]
+            if not (0 <= x < track["width"] and 0 <= y < track["height"]):
+                raise ValueError(f"Метка за пределами кадра {i}")
+            length = math.hypot(x - cx[i], y - cy[i])
+            if length < 5:
                 raise ValueError("Метка слишком близка к центру")
-            anchors[i] = math.degrees(math.atan2(x - cx[i], cy[i] - y))
+            if field == "marker2":
+                distances[i] = length
+            bearings.append(math.degrees(math.atan2(x - cx[i], cy[i] - y)) - offset)
+        if bearings:
+            delta = (bearings[-1] - bearings[0] + 180) % 360 - 180
+            if abs(delta) > 12 and "rotation" not in k:
+                raise ValueError(f"Кадр {i} · проверьте угол между двумя заданными метками")
+            anchors[i] = bearings[0] + delta / 2
         if "rotation" in k:
             anchors[i] = float(k["rotation"])
 
@@ -301,8 +350,6 @@ def register(track, settings):
             and math.isfinite(angle[i])
         ):
             raise ValueError(f"Некорректная привязка на кадре {i}")
-        a = math.radians(angle[i])
-        marker = [x + distance[i] * math.sin(a), y - distance[i] * math.cos(a)]
         matrix = cv2.getRotationMatrix2D((x, y), float(angle[i]), RADIUS / radius)
         matrix[:, 2] += [CENTER - x, CENTER - y]
         source = (
@@ -323,6 +370,21 @@ def register(track, settings):
             raise ValueError(f"Некорректная метка на кадре {i}")
         if source == "missing" or keys.get(i, {}).get("excluded"):
             quality = "excluded"
+        markers, sources = [None, None], ["missing", "missing"]
+        for j, (field, _) in enumerate(keys_used):
+            slot = 1 - j  # Keep the established JSON slots: orange first, blue second.
+            trace = tracks[j]
+            if field in keys.get(i, {}):
+                markers[slot] = keys[i][field]
+                sources[slot] = "manual"
+            elif trace["good"][i] or (j == 0 and source == "interpolated"):
+                found = trace["good"][i]
+                bearing = trace["angle"][i] if found and len(tracks) == 2 else angle[i]
+                a = math.radians(bearing)
+                length = trace["distance"][i] if j else distance[i]
+                markers[slot] = [x + length * math.sin(a), y - length * math.cos(a)]
+                sources[slot] = "tracked" if found else "interpolated"
+        gap = track["disagreement"][i] if len(tracks) == 2 and i not in anchors else np.nan
         frames.append(
             {
                 "index": i,
@@ -339,7 +401,9 @@ def register(track, settings):
                 "boundary_source": "manual"
                 if any(k in keys.get(i, {}) for k in ("cx", "cy", "radius"))
                 else "circle estimate",
-                "markers": [None, marker if source != "missing" else None],
+                "markers": markers,
+                "marker_sources": sources,
+                "marker_disagreement": round(float(gap), 2) if np.isfinite(gap) else None,
                 "matrix": matrix.tolist() if quality != "excluded" else None,
             }
         )

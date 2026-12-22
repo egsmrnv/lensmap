@@ -263,6 +263,7 @@ def inspect_video(path, directory, settings=None, progress=None):
     video = {
         "file": path.name,
         "marker_rgb": track["marker_rgb"],
+        "marker_colors": [t["rgb"] for t in track["tracks"]],
         "decoded": len(all_frames),
         "selected": len(frames),
         "metrics": metrics,
@@ -270,7 +271,7 @@ def inspect_video(path, directory, settings=None, progress=None):
         "trajectory": [
             {
                 k: f[k]
-                for k in ("index", "seconds", "cx", "cy", "radius", "markers", "rotation", "marker_source")
+                for k in ("index", "seconds", "cx", "cy", "radius", "markers", "rotation", "marker_source", "marker_sources", "marker_disagreement")
             }
             for f in all_frames
         ],
