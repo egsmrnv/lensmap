@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lensmap-local"
-version = "0.2.1"
+version = "0.2.3"
 description = "Map candidate surface features from a video or photographs of a rotating lens"
 requires-python = ">=3.11"
 dynamic = ["dependencies"]

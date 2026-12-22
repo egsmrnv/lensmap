@@ -198,16 +198,30 @@ export function Sources({
                 : "Мало данных для проверки движения"}
       </p>
       <div>
-        {object.evidence.map((e) => {
+        {object.evidence.map((e, index) => {
           const f = frames.find((f) => f.id === e.frame);
           if (!f?.images.aligned) return null;
+          const part = object.fragments?.findIndex((p) =>
+            p.evidence.includes(e),
+          );
           const pts = e.geometry.points;
           const [a, b] = [pts[0], pts[pts.length - 1]];
           const x = (a[0] + b[0]) / 2,
             y = (a[1] + b[1]) / 2,
-            side = Math.max(64, 1.4 * Math.hypot(a[0] - b[0], a[1] - b[1]));
+            side = Math.max(
+              object.optical_artifact ? 150 : 64,
+              1.4 * Math.hypot(a[0] - b[0], a[1] - b[1]),
+            );
           return (
-            <button key={f.id} title={f.name} onClick={() => open(f, x, y)}>
+            <button
+              key={index + f.id}
+              title={
+                part === undefined
+                  ? f.name
+                  : f.name + " · " + object.fragments![part].id
+              }
+              onClick={() => open(f, x, y)}
+            >
               <svg viewBox={`${x - side / 2} ${y - side / 2} ${side} ${side}`}>
                 <image
                   href={url(f.images.aligned)}
@@ -215,7 +229,21 @@ export function Sources({
                   height="1000"
                 />
               </svg>
+              {part !== undefined && (
+                <>
+                  Отрезок {part + 1}
+                  <br />
+                </>
+              )}
               №{f.index} · {f.seconds?.toFixed(1)} с
+              {object.optical_artifact && (
+                <>
+                  <br />
+                  {e.optics?.reason === object.optical_artifact
+                    ? "Есть признак"
+                    : "Без подтверждения"}
+                </>
+              )}
             </button>
           );
         })}

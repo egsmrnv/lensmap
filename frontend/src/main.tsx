@@ -17,6 +17,10 @@ import {
 import {
   originalTransform,
   projectOnto,
+  groupLines,
+  filterLines,
+  markColor,
+  splitLines,
   removeMarks,
   hitMarks,
   motionLabels,
@@ -241,6 +245,8 @@ function App() {
     }
     return next;
   }
+  const [showOptics, setShowOptics] = useState(false);
+  const [showSpots, setShowSpots] = useState(false);
   const [onlyMoving, setOnlyMoving] = useState(true);
   const [eraseType, setEraseType] = useState<Category | "all">("all");
   const frame =
@@ -274,12 +280,22 @@ function App() {
   const coverage = perFrame
     ? frame?.usable_fraction
     : result?.usable_area_fraction;
-  const videoMap = useMemo(
+  const motionMap = useMemo(
     () =>
       video && onlyMoving
         ? objects.filter((o) => o.motion === "glass" || o.source === "manual")
         : objects,
     [objects, video, onlyMoving],
+  );
+  const spotCount = motionMap.filter(
+    (o) => o.line_pattern && !o.keep_line,
+  ).length;
+  const opticalCount = motionMap.filter(
+    (o) => o.optical_artifact && !o.keep_line,
+  ).length;
+  const videoMap = useMemo(
+    () => filterLines(motionMap, showSpots, showOptics),
+    [showSpots, showOptics, motionMap],
   );
   const displayed = perFrame ? objects : videoMap;
   const frameCounts = useMemo(() => {
@@ -341,7 +357,11 @@ function App() {
           : videoMap,
     [perFrame, objects, frameId, stage, videoMap],
   );
-  const scoped = previewObjects ?? appliedObjects;
+  const raw = previewObjects ?? appliedObjects;
+  const scoped = useMemo(
+    () => (perFrame ? raw : groupLines(raw)),
+    [perFrame, raw],
+  );
   const selected = scoped.find((o) => o.id === selection);
   const observation = selected?.evidence.find((e) => e.frame === frameId);
   const pointArea = observation?.area_px;
@@ -361,9 +381,9 @@ function App() {
   };
   for (const obj of scoped)
     if (obj.category === "Point") motionCounts[obj.motion ?? "unknown"]++;
-  const filtered = useMemo(
+  const visibleParts = useMemo(
     () =>
-      scoped.filter(
+      raw.filter(
         (o) =>
           visible.has(o.category) &&
           (stage !== "summary" ||
@@ -378,7 +398,7 @@ function App() {
             (o.motion ?? "unknown") === motion),
       ),
     [
-      scoped,
+      raw,
       visible,
       stage,
       referenceId,
@@ -391,12 +411,19 @@ function App() {
       onlyMoving,
     ],
   );
+  const filtered = useMemo(
+    () => (perFrame ? visibleParts : groupLines(visibleParts)),
+    [perFrame, visibleParts],
+  );
   const list = filtered.filter(
     (o) =>
       !query ||
-      [o.id, o.category, labels[o.category]].some((v) =>
-        v.toLowerCase().includes(query.toLowerCase()),
-      ),
+      [
+        o.id,
+        o.category,
+        labels[o.category],
+        ...(o.fragments ?? []).map((part) => part.id),
+      ].some((v) => v.toLowerCase().includes(query.toLowerCase())),
   );
   useEffect(() => {
     api<Sample[]>("/api/samples")
@@ -422,7 +449,13 @@ function App() {
   function erase(ids: Set<string>, local: boolean, record = true) {
     if (!ids.size) return;
     if (record) saveUndo();
-    setObjects((prev) => removeMarks(prev, ids, local ? frameId : undefined));
+    const targets = new Set(ids);
+    if (!perFrame)
+      for (const part of objects)
+        if (part.line_group && ids.has(part.line_group)) targets.add(part.id);
+    setObjects((prev) =>
+      removeMarks(prev, targets, local ? frameId : undefined),
+    );
     setSelection("");
   }
   function downloadResult(format: "svg" | "png" | "json" | "photo") {
@@ -446,6 +479,8 @@ function App() {
   function load(id: string, r: Result, name: string, keepFrame: boolean) {
     setJobId(id);
     setOnlyMoving(true);
+    setShowSpots(false);
+    setShowOptics(false);
     setEraseType("all");
     setTitle(name);
     setResult(r);
@@ -881,13 +916,16 @@ function App() {
     const radius = 7 / ((canvas.current?.getScreenCTM()?.a ?? 1) * k);
     const hits = hitMarks(
       eraseType === "all"
-        ? filtered
-        : filtered.filter((o) => o.category === eraseType),
+        ? visibleParts
+        : visibleParts.filter((o) => o.category === eraseType),
       s.last,
       p,
       radius,
     );
     if (hits.size) {
+      if (!perFrame)
+        for (const part of visibleParts)
+          if (part.line_group && hits.has(part.id)) hits.add(part.line_group);
       erase(hits, perFrame, !s.changed);
       s.changed = true;
     }
@@ -1749,16 +1787,20 @@ function App() {
                       }
                     >
                       {filtered.map((o) => (
-                        <Shape
-                          key={o.id}
-                          magnified={zoom >= 3}
-                          geometry={o.geometry}
-                          color={settings.colors[o.category]}
-                          selected={selection === o.id}
-                          interactive={tool === "pan" && !erasing}
-                          id={o.id}
-                          onClick={setSelection}
-                        />
+                        <g key={o.id}>
+                          {(o.fragments ?? [o]).map((part) => (
+                            <Shape
+                              key={part.id}
+                              magnified={zoom >= 3}
+                              geometry={part.geometry}
+                              color={markColor(o, settings.colors)}
+                              selected={selection === o.id}
+                              interactive={tool === "pan" && !erasing}
+                              id={o.id}
+                              onClick={setSelection}
+                            />
+                          ))}
+                        </g>
                       ))}
                     </g>
                   )}
@@ -1901,8 +1943,9 @@ function App() {
                 {!perFrame && count.Line > 0 && (
                   <p>
                     Линий на карте — {count.Line}. Наблюдений этих линий —{" "}
-                    {lineObservations}. Один след может разбиться на несколько
-                    линий. Нажмите на линию, чтобы сравнить кадры.
+                    {lineObservations}. Нажмите на линию, чтобы сравнить кадры.
+                    {scoped.some((o) => o.fragments) &&
+                      " Знак × указывает число объединённых отрезков."}
                   </p>
                 )}
                 {stage === "usable_coverage" ? (
@@ -1937,21 +1980,133 @@ function App() {
                     Только вращающиеся и ручные
                   </label>
                 )}
+                {!perFrame && opticalCount > 0 && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={showOptics}
+                      onChange={(e) => {
+                        setShowOptics(e.target.checked);
+                        setSelection("");
+                      }}
+                    />{" "}
+                    Показать кольца и отражения · {opticalCount}
+                  </label>
+                )}
+                {showOptics && !perFrame && opticalCount > 0 && (
+                  <p>
+                    Сиреневым отмечены вероятные контуры и отражения. Выберите
+                    линию для проверки. Пока флажок включён, эти линии попадут в
+                    экспорт изображений.
+                  </p>
+                )}
+                {!perFrame && spotCount > 0 && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={showSpots}
+                      onChange={(e) => {
+                        setShowSpots(e.target.checked);
+                        setSelection("");
+                      }}
+                    />
+                    Показать как линии пятна и цепочки · {spotCount}
+                  </label>
+                )}
                 <p>
                   {frame?.quality === "proxy" && perFrame
                     ? "Для анализа кадра задайте метку, центр или край и пересчитайте серию."
                     : perFrame
                       ? "Кандидаты текущего кадра."
-                      : "Фильтр движения действует на итог и экспорт изображений. В JSON остаются все кандидаты."}
+                      : "Фильтры действуют на итог и экспорт изображений. В JSON сохраняются исходные отрезки и связи между ними."}
                 </p>
               </div>
               {selected && !showingPreview && (
-                <Sources
-                  object={selected}
-                  frames={result.frames}
-                  url={(path) => asset(jobId, path)}
-                  open={lookAt}
-                />
+                <>
+                  {selected.fragments && (
+                    <div className="explain">
+                      <b>Объединено отрезков · {selected.fragments.length}</b>
+                      <p>
+                        Направления и положение совпали при повороте. Промежутки
+                        оставлены пустыми.
+                      </p>
+                      <button
+                        onClick={() => {
+                          saveUndo();
+                          setObjects((prev) =>
+                            splitLines(prev, new Set([selected.id])),
+                          );
+                        }}
+                      >
+                        Разъединить отрезки
+                      </button>
+                    </div>
+                  )}
+                  {(selected.line_pattern || selected.optical_artifact) && (
+                    <div className="explain">
+                      {selected.optical_artifact ? (
+                        <>
+                          {
+                            {
+                              edge: "Похоже на край кольца. По одну сторону линии светлее, и граница продолжается за обоими концами.",
+                              band: "Короткий слабый штрих идёт вдоль светлого кольца. По обе стороны от штриха повторяется тот же рисунок полос.",
+                              reflection:
+                                "Рядом со штрихом видны несколько пятен цвета метки на одной оси. Это может быть её отражение.",
+                            }[selected.optical_artifact]
+                          }{" "}
+                          Признак виден в{" "}
+                          {
+                            selected.evidence.filter(
+                              (e) =>
+                                e.optics?.reason === selected.optical_artifact,
+                            ).length
+                          }{" "}
+                          из {selected.evidence.length} наблюдений.
+                        </>
+                      ) : selected.line_pattern === "chain" ? (
+                        "Вдоль линии видны отдельные пики с провалами яркости."
+                      ) : (
+                        "Короткий широкий след с перепадом яркости похож на пятно."
+                      )}{" "}
+                      {selected.keep_line
+                        ? "Оставлено вручную."
+                        : "По умолчанию скрыто на карте."}
+                      {selected.motion === "glass" && (
+                        <button
+                          className="analyze"
+                          onClick={() => {
+                            saveUndo();
+                            setObjects((prev) =>
+                              prev.map((o) =>
+                                o.id === selected.id
+                                  ? { ...o, keep_line: !o.keep_line }
+                                  : o,
+                              ),
+                            );
+                            if (
+                              selected.keep_line &&
+                              !(selected.optical_artifact
+                                ? showOptics
+                                : showSpots) &&
+                              !perFrame
+                            )
+                              setSelection("");
+                          }}
+                        >
+                          {selected.keep_line
+                            ? "Снова применять фильтр"
+                            : "Оставить эту линию на карте"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <Sources
+                    object={selected}
+                    frames={result.frames}
+                    url={(path) => asset(jobId, path)}
+                    open={lookAt}
+                  />
+                </>
               )}
             </>
           )}
@@ -2502,7 +2657,11 @@ function App() {
                 <button onClick={() => setSelection("")}>×</button>
               </div>
               <div className="detail-value">
-                <span>Уверенность</span>
+                <span>
+                  {selected.fragments
+                    ? "Оценка ведущего отрезка"
+                    : "Уверенность"}
+                </span>
                 <b>
                   {selected.confidence == null
                     ? "Ручной"
@@ -2525,7 +2684,7 @@ function App() {
                   </div>
                 </div>
               )}
-              {selected.evidence.flatMap((e) =>
+              {selected.evidence.flatMap((e, index) =>
                 (e.motion_links ?? []).map((link) => {
                   const target = result?.frames.find(
                     (f) => f.id === link.frame,
@@ -2540,7 +2699,7 @@ function App() {
                     return null;
                   return (
                     <button
-                      key={e.frame + link.frame + link.space}
+                      key={index + e.frame + link.frame + link.space + link.id}
                       className="evidence"
                       onClick={() => {
                         setMotion("all");
@@ -2580,10 +2739,10 @@ function App() {
                 </div>
               )}
               <p className="muted small">Наблюдения по кадрам</p>
-              {selected.evidence.map((e) => (
+              {selected.evidence.map((e, index) => (
                 <button
                   className="evidence"
-                  key={e.frame}
+                  key={index + e.frame}
                   onClick={() => {
                     const f = result?.frames.find((f) => f.id === e.frame);
                     if (f) chooseFrame(f);
@@ -2630,9 +2789,26 @@ function App() {
                 onClick={() => setSelection(o.id)}
               >
                 <i style={{ background: settings.colors[o.category] }} />
-                <span>{o.id}</span>
+                <span>
+                  {o.id}
+                  {o.fragments ? " ×" + o.fragments.length : ""}
+                </span>
                 <small>
-                  {o.confidence == null ? "Руч." : percentage(o.confidence)}
+                  {o.line_pattern || o.optical_artifact
+                    ? o.keep_line
+                      ? "Оставлено"
+                      : o.optical_artifact
+                        ? o.optical_artifact === "reflection"
+                          ? "Отражение?"
+                          : "Кольцо?"
+                        : o.line_pattern === "chain"
+                          ? "Цепочка"
+                          : "Пятно"
+                    : o.fragments
+                      ? "Группа"
+                      : o.confidence == null
+                        ? "Руч."
+                        : percentage(o.confidence)}
                 </small>
               </button>
             ))}

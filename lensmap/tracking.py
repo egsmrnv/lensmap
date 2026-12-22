@@ -226,6 +226,7 @@ def capture(path, settings, progress=None, previews=None):
     return {
         "width": w,
         "height": h,
+        "marker_rgb": sample[1][::-1].tolist() if sample else list(bytes.fromhex(settings.blue_color[1:])),
         "seconds": times,
         "xy": xy / scale,
         "angle": angles + 90 - 360 * math.floor((angles[0] + 90) / 360),

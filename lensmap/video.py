@@ -13,12 +13,14 @@ from .detection import DISC, candidate, line_components, merge, point_support
 from .export import save_exports
 from .geometry import angle_difference
 from .label import write_reference
+from .line_review import line_groups, line_profile, map_candidates, review_lines
 from .motion import classify_motion
+from .optics import optical_profile, review_optics
 from .settings import SIZE, Settings
 from .tracking import capture, decode, register, select_frames
 
 
-def features(rgb, frame, settings):
+def features(rgb, frame, settings, marker_rgb=None):
     """Test both sides of a bright ridge. Reject broad steps and ring tangents."""
     m = np.asarray(frame["matrix"])
     aligned = cv2.warpAffine(rgb, m, (SIZE, SIZE))
@@ -40,7 +42,10 @@ def features(rgb, frame, settings):
     binary, labels, stats, strong = line_components(
         response, settings.line_threshold * 2, settings.line_low_ratio
     )
+    if marker_rgb is None:
+        marker_rgb = list(bytes.fromhex(settings.blue_color[1:]))
     items = []
+    spot_labels = set()
     for j in strong:
         x, y, w, h, area = stats[j]
         if max(w, h) < 15 or area < 19 or area > 2500:
@@ -62,13 +67,22 @@ def features(rgb, frame, settings):
         items.append(
             candidate("Line", ends, "polyline", score, settings.line_threshold, frame["id"], frame["quality"])
         )
+        profile = line_profile(smooth, ends, area)
+        evidence = items[-1]["evidence"][0]
+        evidence["line_profile"] = profile
+        if frame["quality"] != "review":
+            optics = optical_profile(aligned, gray, inside, ends, marker_rgb)
+            if optics:
+                evidence["optics"] = optics
+        if profile["pattern"] != "ridge":
+            spot_labels.add(j)
     # Compact, isolated peaks on a local background. Bound the work per view.
     maxima = (residual == cv2.dilate(residual, np.ones((9, 9), np.uint8))) & valid
     maxima &= (residual >= settings.point_threshold * 2) & (response >= settings.point_threshold)
     y, x = np.nonzero(maxima)
     for j in np.argsort(-residual[y, x], kind="stable")[:240]:
         u, v = x[j], y[j]
-        if binary[v, u] and stats[labels[v, u], 4] > 45:
+        if binary[v, u] and stats[labels[v, u], 4] > 45 and labels[v, u] not in spot_labels:
             continue
         ox, oy = inverse @ [u, v, 1]
         support = point_support(original, ox, oy, 2)
@@ -210,7 +224,7 @@ def inspect_video(path, directory, settings=None, progress=None):
         if not f["matrix"]:
             continue
         items, aligned, usable, glare, binary, detail = features(
-            cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), f, settings
+            cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), f, settings, track["marker_rgb"]
         )
         f["usable_fraction"] = float(usable.sum() / DISC.sum())
         if f["quality"] != "review":
@@ -229,6 +243,8 @@ def inspect_video(path, directory, settings=None, progress=None):
     objects = merge(candidates)
     classify_motion(objects, [f for f in frames if f["quality"] != "review"])
     line_motion(objects, frames)
+    review_lines(objects)
+    review_optics(objects)
     count = coverage_map(views)
     covered = (count >= 3) & (maximum.astype(int) - minimum >= 12)
     coverage = float(covered.sum() / DISC.sum())
@@ -246,6 +262,7 @@ def inspect_video(path, directory, settings=None, progress=None):
     metrics = {"coverage": coverage, "precision": None, "recall": None}
     video = {
         "file": path.name,
+        "marker_rgb": track["marker_rgb"],
         "decoded": len(all_frames),
         "selected": len(frames),
         "metrics": metrics,
@@ -271,7 +288,7 @@ def inspect_video(path, directory, settings=None, progress=None):
         "counts": {c: sum(o["category"] == c for o in objects) for c in ("Line", "Point")},
     }
     write_reference(result, directory)
-    save_exports(result, directory, map_objects=[o for o in objects if o["motion"] == "glass"])
+    save_exports(result, directory, map_objects=map_candidates(objects))
     (directory / "settings.json").write_text(json.dumps(settings.to_dict(), indent=2))
     return result
 
@@ -287,6 +304,13 @@ def main():
     if args.frames is not None:
         config["video_frames"] = args.frames
     result = inspect_video(args.input, args.output, Settings(**config))
+    visible = map_candidates(result["objects"])
+    print(
+        "Линий на карте", len(line_groups(visible)), "· точек", sum(o["category"] == "Point" for o in visible)
+    )
+    reasons = {"band": "светлое кольцо", "edge": "граница кольца", "reflection": "отражение метки"}
+    hidden = Counter(reasons[o["optical_artifact"]] for o in result["objects"] if o.get("optical_artifact"))
+    print("Скрыто по оптическим признакам", sum(hidden.values()), dict(hidden))
     print(
         result["video"]["metrics"],
         result["counts"],

@@ -10,13 +10,15 @@ from scipy.spatial import cKDTree
 
 from .detection import samples
 from .label import registration
+from .line_review import line_groups, map_candidates
 
 
 def evaluate(objects, truth, tolerance=5):
     if not np.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("Tolerance must be positive")
     detected = [
-        samples(o["geometry"]) for o in objects if o["category"] == "Line" and o.get("motion") == "glass"
+        np.concatenate([samples(o["geometry"]) for o in group])
+        for group in line_groups(map_candidates(objects, automatic_only=True)).values()
     ]
     expected = []
     for line in truth:

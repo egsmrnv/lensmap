@@ -7,7 +7,15 @@ export type Geometry = {
   radius?: number;
 };
 export type Motion = "glass" | "sensor" | "ambiguous" | "unknown" | "manual";
+export type LinePattern = "chain" | "spot";
+export type OpticalArtifact = "edge" | "band" | "reflection";
 export type Evidence = {
+  optics?: { reason: OpticalArtifact | null };
+  line_profile?: {
+    pattern: LinePattern | "ridge";
+    aspect: number;
+    valleys: number;
+  };
   confidence?: number;
   motion_links?: {
     id: string;
@@ -28,6 +36,12 @@ export type Evidence = {
   score: number | null;
 };
 export type Defect = {
+  optical_artifact?: OpticalArtifact;
+  line_pattern?: LinePattern;
+  keep_line?: boolean;
+  line_group?: string;
+  // View only. Stored objects remain individually editable.
+  fragments?: Defect[];
   motion?: Motion;
   id: string;
   category: Category;

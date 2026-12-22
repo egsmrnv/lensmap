@@ -1,4 +1,4 @@
-import { photoMatrix, projectOnto } from "./annotations";
+import { groupLines, markColor, photoMatrix, projectOnto } from "./annotations";
 import { categories, type Result, type Defect } from "./types";
 function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
@@ -56,22 +56,34 @@ export function exportResult(result: Result, format: "json" | "svg" | "png") {
     group.setAttribute("stroke-width", "1.5");
     group.setAttribute("stroke-linecap", "round");
     group.setAttribute("stroke-linejoin", "round");
-    for (const object of result.objects.filter(
-      (o) => o.category === category,
+    for (const object of groupLines(
+      result.objects.filter((o) => o.category === category),
     )) {
       const g = object.geometry;
       const node = document.createElementNS(
         svg.namespaceURI,
-        g.type === "point" ? "circle" : "polyline",
+        g.type === "point" ? "circle" : object.fragments ? "path" : "polyline",
       );
       node.setAttribute("id", object.id);
+      if (object.optical_artifact)
+        node.setAttribute("stroke", markColor(object, result.settings.colors));
       if (g.type === "point") {
         node.setAttribute("cx", String(g.points[0][0]));
         node.setAttribute("cy", String(g.points[0][1]));
         node.setAttribute("r", String(Math.max(1.5, g.radius ?? 2)));
         node.setAttribute("fill", result.settings.colors[category]);
         node.setAttribute("stroke", "none");
-      } else
+      } else if (object.fragments)
+        node.setAttribute(
+          "d",
+          object.fragments
+            .map(
+              (part) =>
+                "M" + part.geometry.points.map((p) => p.join(",")).join(" L"),
+            )
+            .join(" "),
+        );
+      else
         node.setAttribute("points", g.points.map((p) => p.join(",")).join(" "));
       group.append(node);
     }
@@ -96,7 +108,7 @@ export function exportResult(result: Result, format: "json" | "svg" | "png") {
   ctx.lineWidth = 1.5;
   for (const o of result.objects) {
     const g = o.geometry;
-    ctx.strokeStyle = ctx.fillStyle = result.settings.colors[o.category];
+    ctx.strokeStyle = ctx.fillStyle = markColor(o, result.settings.colors);
     ctx.beginPath();
     if (g.type === "point") {
       ctx.arc(...g.points[0], Math.max(1.5, g.radius ?? 2), 0, Math.PI * 2);
@@ -131,7 +143,7 @@ export async function exportPhoto(result: Result, src: string) {
   ctx.lineWidth = 1.4;
   for (const obj of projectOnto(result.objects, result.reference_frame!)) {
     const { type, points, radius } = obj.geometry;
-    ctx.strokeStyle = result.settings.colors[obj.category];
+    ctx.strokeStyle = markColor(obj, result.settings.colors);
     ctx.beginPath();
     if (type === "point")
       ctx.arc(...points[0], Math.max(2.2, radius ?? 2), 0, 2 * Math.PI);

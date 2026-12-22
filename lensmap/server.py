@@ -149,7 +149,7 @@ def preview(job_id: str, frame_id: str = Form(...), settings: str = Form(...)):
     images = frame["images"]
     if "video" in result:
         source = cv2.cvtColor(cv2.imread(str(directory / images["original"])), cv2.COLOR_BGR2RGB)
-        return {"objects": merge(features(source,frame,parsed)[0])}
+        return {"objects": merge(features(source, frame, parsed, result["video"].get("marker_rgb"))[0])}
     rgb = cv2.cvtColor(cv2.imread(str(directory / images["aligned"])), cv2.COLOR_BGR2RGB)
     # Thresholds do not change the usable mask. Reuse it to exclude uncovered edges.
     coverage = cv2.imread(str(directory / images["usable"]), cv2.IMREAD_GRAYSCALE) > 0

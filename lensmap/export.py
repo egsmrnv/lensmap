@@ -6,6 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from .settings import CATEGORIES
+from .line_review import line_groups
 
 
 def save_exports(result, directory, *, map_objects=None):
@@ -20,6 +21,8 @@ def save_exports(result, directory, *, map_objects=None):
     for category in CATEGORIES:
         color = result["settings"]["colors"][category]
         group = ET.SubElement(svg, "g", id=category.lower(), fill="none", stroke=color, **{"stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round"})
+        groups = line_groups(map_objects) if category == "Line" else {}
+        drawn = set()
         for obj in map_objects:
             if obj["category"] != category:
                 continue
@@ -31,7 +34,16 @@ def save_exports(result, directory, *, map_objects=None):
                 ET.SubElement(group, "circle", id=obj["id"], cx=str(x), cy=str(y), r=str(r), fill=color, stroke="none")
                 draw.ellipse(((x-r)*2, (y-r)*2, (x+r)*2, (y+r)*2), fill=color)
             else:
-                ET.SubElement(group, "polyline", id=obj["id"], points=" ".join(f"{x},{y}" for x, y in coords))
+                key = obj.get("line_group", obj["id"])
+                if key not in drawn:
+                    members = groups[key]
+                    if len(members) > 1:
+                        paths = ["M" + " L".join(f"{x},{y}" for x,y in part["geometry"]["points"])
+                                 for part in members]
+                        ET.SubElement(group, "path", id=key, d=" ".join(paths))
+                    else:
+                        ET.SubElement(group, "polyline", id=obj["id"], points=" ".join(f"{x},{y}" for x, y in coords))
+                    drawn.add(key)
                 draw.line([(x*2, y*2) for x, y in coords], fill=color, width=3, joint="curve")
     ET.ElementTree(svg).write(directory / "map.svg", encoding="utf-8", xml_declaration=True)
     image.save(directory / "map.png")

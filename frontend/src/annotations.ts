@@ -32,6 +32,90 @@ export function projectOnto(objects: Defect[], frameId: string) {
   });
 }
 
+// Group only for map display, after projection and layer filtering. Two
+// different fragments can have separate observations in the same frame.
+export function groupLines(objects: Defect[]): Defect[] {
+  const groups = new Map<string, Defect[]>();
+  for (const o of objects) {
+    if (!o.line_group) continue;
+    const parts = groups.get(o.line_group);
+    if (parts) parts.push(o);
+    else groups.set(o.line_group, [o]);
+  }
+  if (!groups.size) return objects;
+  return objects.flatMap((o) => {
+    if (!o.line_group) return [o];
+    const parts = groups.get(o.line_group)!;
+    if (o !== parts[0]) return [];
+    const leader = parts.find((p) => p.id === o.line_group) ?? o;
+    return [
+      {
+        ...leader,
+        id: o.line_group,
+        fragments: parts,
+        evidence: parts.flatMap((p) => p.evidence),
+      },
+    ];
+  });
+}
+
+export function splitLines(objects: Defect[], groups: Set<string>) {
+  return objects.map((o) => {
+    if (!o.line_group || !groups.has(o.line_group)) return o;
+    const copy = { ...o };
+    delete copy.line_group;
+    return copy;
+  });
+}
+
+export function markColor(
+  o: Defect,
+  colors: Record<Defect["category"], string>,
+) {
+  return o.optical_artifact && !o.keep_line ? "#df98ff" : colors[o.category];
+}
+
+export function filterLines(
+  objects: Defect[],
+  showSpots: boolean,
+  showOptics: boolean,
+) {
+  return objects.filter(
+    (o) =>
+      o.keep_line ||
+      ((showSpots || !o.line_pattern) && (showOptics || !o.optical_artifact)),
+  );
+}
+
+function refreshPattern(obj: Defect) {
+  // The deleted observation may be the only independent optical confirmation.
+  if (obj.optical_artifact) {
+    const hits = new Set(
+      obj.evidence
+        .filter((e) => e.optics?.reason === obj.optical_artifact)
+        .map((e) => e.frame),
+    );
+    if (
+      hits.size * 2 <= obj.evidence.length ||
+      !obj.evidence.some(
+        (e) =>
+          hits.has(e.frame) &&
+          e.motion_links?.some(
+            (link) => link.space === "glass" && hits.has(link.frame),
+          ),
+      )
+    )
+      delete obj.optical_artifact;
+  }
+  const votes = obj.evidence.map((e) => e.line_profile?.pattern);
+  if (votes.includes(undefined)) return;
+  const chains = votes.filter((v) => v === "chain").length;
+  const spots = votes.filter((v) => v === "spot").length;
+  if (2 * (chains + spots) > votes.length)
+    obj.line_pattern = chains >= spots ? "chain" : "spot";
+  else delete obj.line_pattern;
+}
+
 // A frame edit removes only its observation. Drop motion links pointing at
 // removed observations, including links on other, stationary-image objects.
 export function removeMarks(
@@ -42,8 +126,12 @@ export function removeMarks(
   const keep = (id: string, frame: string) =>
     !ids.has(id) || (!!frameId && frameId !== frame);
   const next: Defect[] = [];
+  const invalidGroups = new Set<string>();
   for (const obj of objects) {
     const evidence = obj.evidence.filter((e) => keep(obj.id, e.frame));
+    // A local edit can remove the only observation supporting a join.
+    if (obj.line_group && evidence.length !== obj.evidence.length)
+      invalidGroups.add(obj.line_group);
     if (!evidence.length) continue;
     let changed = evidence.length !== obj.evidence.length;
     const remaining = evidence.map((e) => {
@@ -84,9 +172,10 @@ export function removeMarks(
             : spaces.has("sensor")
               ? "sensor"
               : "unknown";
+    if (updated.category === "Line") refreshPattern(updated);
     next.push(updated);
   }
-  return next;
+  return invalidGroups.size ? splitLines(next, invalidGroups) : next;
 }
 
 function distance(p: XY, a: XY, b: XY) {
